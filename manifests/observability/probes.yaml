@@ -21,6 +21,7 @@ spec:
         - https://portfolio.khong.dev
         - https://epi-trainer.khong.dev
         - https://demo.ticket-queue.khong.dev
+        - https://git.khong.dev
       labels:
         probe: public-https
 ---
