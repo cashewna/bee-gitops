@@ -1,0 +1,234 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: github-mirror-script
+  namespace: forgejo
+  labels:
+    app.kubernetes.io/name: github-mirror-sync
+data:
+  sync.py: |
+    import json
+    import os
+    import sys
+    import urllib.error
+    import urllib.request
+
+
+    def req_json(url, token, auth_scheme="token", method="GET", payload=None, timeout=30):
+        headers = {
+            "Authorization": f"{auth_scheme} {token}",
+            "Accept": "application/json",
+            "User-Agent": "forgejo-github-mirror-sync",
+        }
+        data = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8")
+            return json.loads(body) if body else None
+
+
+    def list_github_repos(token):
+        repos = []
+        page = 1
+        while True:
+            url = (
+                f"https://api.github.com/user/repos"
+                f"?affiliation=owner&per_page=100&page={page}"
+            )
+            batch = req_json(url, token, auth_scheme="Bearer", timeout=30)
+            if not batch:
+                break
+            repos.extend(r for r in batch if not r.get("fork"))
+            if len(batch) < 100:
+                break
+            page += 1
+        return repos
+
+
+    def list_forgejo_repos(base_url, token):
+        repos = {}
+        page = 1
+        while True:
+            url = f"{base_url}/api/v1/user/repos?limit=50&page={page}"
+            batch = req_json(url, token, auth_scheme="token", timeout=30)
+            if not batch:
+                break
+            for r in batch:
+                repos[r["name"]] = r
+            if len(batch) < 50:
+                break
+            page += 1
+        return repos
+
+
+    def main():
+        gh_token = os.environ["GITHUB_TOKEN"]
+        fj_token = os.environ["FORGEJO_TOKEN"]
+        fj_url = os.environ["FORGEJO_URL"].rstrip("/")
+        fj_owner = os.environ["FORGEJO_OWNER"]
+        interval = os.environ.get("MIRROR_INTERVAL", "8h")
+
+        gh_repos = list_github_repos(gh_token)
+        if not gh_repos:
+            print(
+                "SUNSET: GitHub returned 0 owned non-fork repos; "
+                "decommission github-mirror-sync CronJob"
+            )
+            return 1
+
+        gh_by_name = {r["name"]: r for r in gh_repos}
+        fj_by_name = list_forgejo_repos(fj_url, fj_token)
+
+        created = 0
+        updated = 0
+        unchanged = 0
+        orphaned = 0
+        errors = 0
+
+        for name, r in sorted(gh_by_name.items()):
+            existing = fj_by_name.get(name)
+            if existing is None:
+                payload = {
+                    "clone_addr": r["clone_url"],
+                    "auth_token": gh_token,
+                    "repo_name": name,
+                    "repo_owner": fj_owner,
+                    "service": "github",
+                    "mirror": True,
+                    "mirror_interval": interval,
+                    "private": bool(r.get("private", False)),
+                    "description": (r.get("description") or "")[:255],
+                    "wiki": False,
+                    "lfs": False,
+                }
+                try:
+                    req_json(
+                        f"{fj_url}/api/v1/repos/migrate",
+                        fj_token,
+                        auth_scheme="token",
+                        method="POST",
+                        payload=payload,
+                        timeout=300,
+                    )
+                    created += 1
+                    print(f"created mirror: {name} (private={payload['private']})")
+                except urllib.error.HTTPError as e:
+                    errors += 1
+                    print(f"error creating {name}: HTTP {e.code} {e.reason}", file=sys.stderr)
+                except Exception as e:
+                    errors += 1
+                    print(f"error creating {name}: {type(e).__name__}", file=sys.stderr)
+            else:
+                want_private = bool(r.get("private", False))
+                if existing.get("mirror") and bool(existing.get("private")) != want_private:
+                    try:
+                        req_json(
+                            f"{fj_url}/api/v1/repos/{fj_owner}/{name}",
+                            fj_token,
+                            auth_scheme="token",
+                            method="PATCH",
+                            payload={"private": want_private},
+                            timeout=30,
+                        )
+                        updated += 1
+                        print(f"updated visibility: {name} (private={want_private})")
+                    except urllib.error.HTTPError as e:
+                        errors += 1
+                        print(f"error updating {name}: HTTP {e.code} {e.reason}", file=sys.stderr)
+                    except Exception as e:
+                        errors += 1
+                        print(f"error updating {name}: {type(e).__name__}", file=sys.stderr)
+                else:
+                    unchanged += 1
+
+        for name, existing in sorted(fj_by_name.items()):
+            if existing.get("mirror") and name not in gh_by_name:
+                orphaned += 1
+                print(
+                    f"SUNSET: mirror {name} has no matching upstream GitHub repo "
+                    "— consider removing or un-mirroring"
+                )
+
+        print(
+            f"summary: created={created} updated={updated} "
+            f"unchanged={unchanged} orphaned={orphaned} errors={errors}"
+        )
+        return 1 if errors > 0 else 0
+
+
+    if __name__ == "__main__":
+        sys.exit(main())
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: github-mirror-sync
+  namespace: forgejo
+  labels:
+    app.kubernetes.io/name: github-mirror-sync
+spec:
+  schedule: "17 */6 * * *"
+  timeZone: Australia/Sydney
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: sync
+              image: python:3.13-alpine
+              command: ["python3", "/scripts/sync.py"]
+              env:
+                - name: GITHUB_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: forgejo-github-mirror
+                      key: github-token
+                - name: FORGEJO_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: forgejo-github-mirror
+                      key: forgejo-token
+                - name: FORGEJO_URL
+                  value: "http://forgejo.forgejo.svc:3000"
+                - name: FORGEJO_OWNER
+                  value: "kk"
+                - name: MIRROR_INTERVAL
+                  value: "8h"
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 250m
+                  memory: 256Mi
+              securityContext:
+                runAsUser: 1000
+                runAsGroup: 1000
+                runAsNonRoot: true
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+              volumeMounts:
+                - name: script
+                  mountPath: /scripts
+                  readOnly: true
+          volumes:
+            - name: script
+              configMap:
+                name: github-mirror-script

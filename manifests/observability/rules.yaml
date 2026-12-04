@@ -112,3 +112,27 @@ spec:
           annotations:
             summary: "Argo CD app {{ $labels.name }} is {{ $labels.health_status }}"
             description: "The app's workloads have been unhealthy for 15 minutes."
+        - alert: ForgejoMirrorSyncFailed
+          expr: kube_job_status_failed{namespace="forgejo",job_name=~"github-mirror-sync-.*"} > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Forgejo GitHub mirror sync job {{ $labels.job_name }} failed"
+            description: "Check logs with: kubectl -n forgejo logs job/{{ $labels.job_name }}"
+        - alert: ForgejoMirrorSyncStale
+          expr: time() - kube_cronjob_status_last_successful_time{namespace="forgejo",cronjob="github-mirror-sync"} > 14 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Forgejo GitHub mirror sync has not succeeded in over 14h"
+            description: "The github-mirror-sync CronJob normally runs every 6h."
+        - alert: ForgejoMirrorSyncNeverSucceeded
+          expr: kube_cronjob_created{namespace="forgejo",cronjob="github-mirror-sync"} > 0 unless kube_cronjob_status_last_successful_time{namespace="forgejo",cronjob="github-mirror-sync"} > 0
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Forgejo GitHub mirror sync has never succeeded"
+            description: "The github-mirror-sync CronJob has been present for over 1h without a successful run."
