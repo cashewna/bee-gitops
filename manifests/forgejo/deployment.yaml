@@ -26,6 +26,28 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        - name: ensure-ed25519-host-key
+          image: codeberg.org/forgejo/forgejo:17.0.2-rootless
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -eu
+            - -c
+            - |
+              mkdir -p /var/lib/gitea/ssh
+              if [ ! -f /var/lib/gitea/ssh/gitea.ed25519 ]; then
+                ssh-keygen -t ed25519 -N "" -f /var/lib/gitea/ssh/gitea.ed25519
+              fi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/gitea
+              subPath: data
       containers:
         - name: forgejo
           image: codeberg.org/forgejo/forgejo:17.0.2-rootless
@@ -54,6 +76,14 @@ spec:
               value: "true"
             - name: FORGEJO__server__BUILTIN_SSH_SERVER_USER
               value: "git"
+            - name: FORGEJO__server__SSH_SERVER_HOST_KEYS
+              value: "ssh/gitea.ed25519"
+            - name: FORGEJO__server__SSH_SERVER_KEY_EXCHANGES
+              value: "mlkem768x25519-sha256,curve25519-sha256,curve25519-sha256@libssh.org"
+            - name: FORGEJO__server__SSH_SERVER_CIPHERS
+              value: "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com"
+            - name: FORGEJO__server__SSH_SERVER_MACS
+              value: "hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com"
             - name: FORGEJO__server__OFFLINE_MODE
               value: "true"
             - name: FORGEJO__database__DB_TYPE
