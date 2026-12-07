@@ -55,6 +55,12 @@ spec:
               rules:
                 KubePodCrashLooping:
                   enabled: false
+            # Covered by ScrapeTargetDown in bee-alerts (up == 0); keeping both
+            # fires duplicate pages whenever a VictoriaMetrics pod rolls over.
+            vm-health:
+              rules:
+                ServiceDown:
+                  enabled: false
 
         vmsingle:
           spec:
