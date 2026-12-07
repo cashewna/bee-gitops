@@ -92,8 +92,8 @@ jobs:
           merged = []
           awaiting = []
           for pr in prs:
-              user = (pr.get("user") or {}).get("login", "")
-              if "renovate" not in user.lower():
+              head_ref = (pr.get("head") or {}).get("ref", "")
+              if not head_ref.startswith("renovate/"):
                   continue
               merged_at = pr.get("merged_at")
               updated_at = pr.get("updated_at") or ""
