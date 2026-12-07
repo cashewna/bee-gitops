@@ -1,0 +1,124 @@
+name: Renovate App Updates
+
+on:
+  schedule:
+    - cron: "0 18 * * *" # 05:00 AEDT daily
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  renovate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record run start timestamp
+        id: meta
+        run: echo "start_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Renovate
+        id: renovate
+        uses: renovatebot/github-action@v48.0.2
+        with:
+          configurationFile: renovate.json
+          token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+
+      - name: Send email summary
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          RENOVATE_OUTCOME: ${{ steps.renovate.outcome }}
+          START_ISO: ${{ steps.meta.outputs.start_iso }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          from email.message import EmailMessage
+          import json
+          import os
+          import smtplib
+          import ssl
+          import urllib.request
+
+          repo = os.environ["REPO"]
+          token = os.environ["GITHUB_TOKEN"]
+          outcome = os.environ["RENOVATE_OUTCOME"]
+          start_iso = os.environ["START_ISO"]
+          run_url = os.environ["RUN_URL"]
+          smtp_password = os.environ.get("SMTP_PASSWORD", "")
+
+          def send_mail(subject, body):
+              if not smtp_password:
+                  print("SMTP_PASSWORD not set; skipping email:", subject)
+                  return
+              msg = EmailMessage()
+              msg["From"] = "krishna@khong.dev"
+              msg["To"] = "krishnakhong@gmail.com"
+              msg["Subject"] = subject
+              msg.set_content(body)
+              ctx = ssl.create_default_context()
+              with smtplib.SMTP("mail.khong.dev", 587, timeout=30) as s:
+                  s.starttls(context=ctx)
+                  s.login("krishna@khong.dev", smtp_password)
+                  s.send_message(msg)
+              print("Sent email:", subject)
+
+          if outcome != "success":
+              send_mail(
+                  "[bee-gitops] Auto-bump FAILED",
+                  f"Renovate workflow failed (outcome={outcome}).\n\nRun: {run_url}\n",
+              )
+              raise SystemExit(0)
+
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=30",
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "bee-gitops-renovate-notifier",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              prs = json.loads(resp.read().decode("utf-8"))
+
+          merged = []
+          awaiting = []
+          for pr in prs:
+              user = (pr.get("user") or {}).get("login", "")
+              if "renovate" not in user.lower():
+                  continue
+              merged_at = pr.get("merged_at")
+              updated_at = pr.get("updated_at") or ""
+              if merged_at and merged_at >= start_iso:
+                  merged.append(f"- {pr['title']} ({pr['html_url']})")
+              elif pr.get("state") == "open" and updated_at >= start_iso:
+                  awaiting.append(f"- {pr['title']} ({pr['html_url']})")
+
+          if not merged and not awaiting:
+              print("No Renovate PRs merged or updated in this run; no email sent.")
+              raise SystemExit(0)
+
+          lines = []
+          if merged:
+              lines.append(f"Auto-merged ({len(merged)}):")
+              lines.extend(merged)
+              lines.append("")
+          if awaiting:
+              lines.append(f"PRs awaiting review ({len(awaiting)}):")
+              lines.extend(awaiting)
+              lines.append("")
+          lines.append(f"Workflow run: {run_url}")
+
+          send_mail(
+              f"[bee-gitops] App updates: {len(merged)} merged, {len(awaiting)} PRs awaiting review",
+              "\n".join(lines),
+          )
+          PY

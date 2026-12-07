@@ -136,3 +136,27 @@ spec:
           annotations:
             summary: "Forgejo GitHub mirror sync has never succeeded"
             description: "The github-mirror-sync CronJob has been present for over 1h without a successful run."
+        - alert: AppUpdaterWatchdogFailed
+          expr: kube_job_status_failed{namespace="monitoring",job_name=~"app-updater-watchdog-.*"} > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "App updater watchdog job {{ $labels.job_name }} failed"
+            description: "Check logs with: kubectl -n monitoring logs job/{{ $labels.job_name }}"
+        - alert: AppUpdaterWatchdogStale
+          expr: time() - kube_cronjob_status_last_successful_time{namespace="monitoring",cronjob="app-updater-watchdog"} > 50 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "App updater watchdog has not succeeded in over 50h"
+            description: "The app-updater-watchdog CronJob normally runs daily at 20:00 UTC."
+        - alert: AppUpdaterWatchdogNeverSucceeded
+          expr: kube_cronjob_created{namespace="monitoring",cronjob="app-updater-watchdog"} > 0 unless kube_cronjob_status_last_successful_time{namespace="monitoring",cronjob="app-updater-watchdog"} > 0
+          for: 26h
+          labels:
+            severity: warning
+          annotations:
+            summary: "App updater watchdog has never succeeded"
+            description: "The app-updater-watchdog CronJob has been present for over 26h without a successful run."

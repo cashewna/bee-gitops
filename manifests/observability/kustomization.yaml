@@ -6,6 +6,7 @@ resources:
   - probes.yaml
   - rules.yaml
   - scrapes.yaml
+  - workflow-watchdog-cronjob.yaml
 configMapGenerator:
   - name: bee-services-dashboard
     files:

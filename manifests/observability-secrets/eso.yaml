@@ -96,3 +96,22 @@ spec:
       remoteRef:
         key: monitoring/alertmanager
         property: smtp-password
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: github-watchdog
+  namespace: monitoring
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: openbao
+    kind: SecretStore
+  target:
+    name: github-watchdog
+    creationPolicy: Owner
+  data:
+    - secretKey: github-token
+      remoteRef:
+        key: monitoring/github-watchdog
+        property: github-token

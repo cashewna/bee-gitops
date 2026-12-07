@@ -1,0 +1,72 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "timezone": "Australia/Sydney",
+  "prHourlyLimit": 10,
+  "prConcurrentLimit": 15,
+  "argocd": {
+    "managerFilePatterns": [
+      "/^argocd/apps/.+\\.ya?ml$/"
+    ]
+  },
+  "kubernetes": {
+    "managerFilePatterns": [
+      "/^manifests/.+\\.ya?ml$/"
+    ]
+  },
+  "packageRules": [
+    {
+      "description": "Ignore locally-built podman images",
+      "matchPackagePatterns": [
+        "^(docker\\.io/|ghcr\\.io/)?cashewna/"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Stateful apps stay PR-only for manual review",
+      "matchPackageNames": [
+        "codeberg.org/forgejo/forgejo",
+        "postgres",
+        "cloudnative-pg",
+        "openbao"
+      ],
+      "automerge": false,
+      "addLabels": [
+        "dependencies",
+        "stateful"
+      ]
+    },
+    {
+      "description": "Major updates stay PR-only for manual review",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false,
+      "addLabels": [
+        "dependencies",
+        "major"
+      ]
+    },
+    {
+      "description": "Auto-merge safe minor, patch, and digest updates",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/bulwarkmail/webmail",
+        "prom/blackbox-exporter",
+        "python",
+        "external-secrets",
+        "victoria-metrics-k8s-stack"
+      ],
+      "automerge": true,
+      "automergeType": "pr",
+      "automergeStrategy": "squash",
+      "ignoreTests": true
+    }
+  ]
+}
