@@ -8,7 +8,7 @@ metadata:
     app.kubernetes.io/part-of: recipe-oz
 spec:
   instances: 1
-  imageName: ghcr.io/cloudnative-pg/postgresql:18
+  imageName: ghcr.io/cloudnative-pg/postgresql:19.0-system-trixie
   storage:
     size: 5Gi
     storageClass: local-path
