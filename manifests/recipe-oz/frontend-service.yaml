@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: recipe-oz-frontend
+  namespace: recipe-oz
+  labels:
+    app.kubernetes.io/name: recipe-oz-frontend
+    app.kubernetes.io/part-of: recipe-oz
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: recipe-oz-frontend
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
