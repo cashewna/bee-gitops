@@ -1,0 +1,24 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: recipe-oz-db
+  namespace: recipe-oz
+  labels:
+    app.kubernetes.io/name: recipe-oz-db
+    app.kubernetes.io/part-of: recipe-oz
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:18
+  storage:
+    size: 5Gi
+    storageClass: local-path
+  bootstrap:
+    initdb:
+      database: recipe_oz
+      owner: recipe_oz
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
