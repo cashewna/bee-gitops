@@ -26,7 +26,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: backend
-          image: ghcr.io/cashewna/recipe-oz-backend:sha-47a4156
+          image: ghcr.io/cashewna/recipe-oz-backend:sha-603a66b
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
