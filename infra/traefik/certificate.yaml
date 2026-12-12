@@ -1,0 +1,12 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: internal-khong-dev-tls
+  namespace: kube-system
+spec:
+  secretName: internal-khong-dev-tls
+  issuerRef:
+    name: letsencrypt-dns
+    kind: ClusterIssuer
+  dnsNames:
+    - "*.internal.khong.dev"

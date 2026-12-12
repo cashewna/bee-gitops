@@ -47,13 +47,15 @@ kubectl apply -f argocd/root-app.yaml
 kubectl -n argocd get applications
 ```
 
-Argo CD's UI is not exposed publicly. Reach it through an SSH tunnel:
+Argo CD's UI is exposed only on the tailnet at <https://argocd.internal.khong.dev>
+(via `manifests/argocd/` and the `tailscale-only` IPAllowList middleware). As a
+fallback without DNS/Tailscale HTTP, reach it through an SSH tunnel:
 
 ```bash
-ssh -L 8080:127.0.0.1:8080 bee \
-  'sudo k3s kubectl -n argocd port-forward svc/argocd-server 8080:443'
-# https://127.0.0.1:8080 — user admin
-# password: sudo k3s kubectl -n argocd get secret argocd-initial-admin-secret \
+ssh -L 8443:127.0.0.1:8443 bee \
+  'kubectl -n argocd port-forward svc/argocd-server 8443:443'
+# https://127.0.0.1:8443 — user admin
+# password: kubectl -n argocd get secret argocd-initial-admin-secret \
 #   -o jsonpath='{.data.password}' | base64 -d
 ```
 
@@ -138,6 +140,7 @@ Cloudflare zone `khong.dev`. Create DNS-only A records to `137.23.18.86`:
 - `epi-trainer-auth.khong.dev` (basic auth; full editor/judge)
 - `grafana.khong.dev` (dashboard UI; login required)
 - `git.khong.dev` (Forgejo Git hosting)
+- `*.internal.khong.dev` -> `100.64.0.3` (Tailscale-only wildcard for internal UIs such as `argocd.internal.khong.dev`)
 
 The apex `khong.dev` stays on Porkbun parking and is not touched. Mail records
 (MX, SPF, DKIM) are not touched.
@@ -145,10 +148,14 @@ The apex `khong.dev` stays on Porkbun parking and is not touched. Mail records
 ## Certificates
 
 `infra/cert-manager/clusterissuer.yaml` defines `letsencrypt-dns`, a
-ClusterIssuer using the Cloudflare DNS-01 solver. Ingresses request
+ClusterIssuer using the Cloudflare DNS-01 solver. Public Ingresses request
 certificates with `cert-manager.io/cluster-issuer: letsencrypt-dns`. DNS-01 is
 used so Cloudflare proxying can be enabled later without switching challenge
 types.
+
+Internal services under `*.internal.khong.dev` share a single wildcard
+`Certificate` (`internal-khong-dev-tls` in `kube-system`) configured as Traefik's
+default `TLSStore` in `infra/traefik/`.
 
 ## Observability
 
