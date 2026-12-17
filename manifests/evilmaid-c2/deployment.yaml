@@ -21,7 +21,7 @@ spec:
       containers:
         - name: c2
           # Multi-arch public image; the collector itself ships via ConfigMap.
-          image: python:3.12-slim
+          image: python:3.15-slim
           imagePullPolicy: IfNotPresent
           command: ["python3", "-u", "/app/c2_server.py"]
           ports:
