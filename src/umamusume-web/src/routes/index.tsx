@@ -148,7 +148,9 @@ export default function Home() {
       setTotalSize(j.total_size);
       setLoadingList(false);
       if (!keepSelection || !selected()) {
-        const preferred = j.files.find((f: FileItem) => f.endpoint === 'keystrokes') ?? j.files[0];
+        const real = j.files.filter((f: FileItem) => f.size > 1024);
+        const preferred =
+          real.find((f: FileItem) => f.endpoint === 'keystrokes') ?? real[0] ?? j.files[0];
         if (preferred) setSelected(preferred.name);
       } else if (!j.files.some((f: FileItem) => f.name === selected())) {
         setSelected(j.files[0]?.name ?? null);
