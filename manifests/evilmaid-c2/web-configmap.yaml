@@ -1,0 +1,383 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: evilmaid-web-script
+  namespace: evilmaid-c2
+  labels:
+    app.kubernetes.io/name: evilmaid-web
+data:
+  evilmaid_web.py: |-
+    #!/usr/bin/env python3
+    """Read-only web viewer for the evilmaid collector's uploads.
+
+    Env: C2_DATA_DIR (default /data/collected), WEB_PORT (default 8081).
+    Serves a small single-page UI plus /api/files, /api/file/<name>,
+    /download/<name> and /healthz.
+    """
+    import json
+    import os
+    import re
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import quote, unquote, urlparse
+
+    OUT = os.environ.get("C2_DATA_DIR", "/data/collected")
+    PORT = int(os.environ.get("WEB_PORT", "8081"))
+    MAX_PREVIEW = 512 * 1024
+
+    INDEX_HTML = r"""<!doctype html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>evilmaid collector</title>
+    <style>
+      :root {
+        --bg: #12151a;
+        --panel: #191d24;
+        --line: #2b323d;
+        --text: #d8dee6;
+        --muted: #8a94a3;
+        --accent: #7aa2f7;
+        --ok: #9ece6a;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--text);
+             font: 14px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+      header { padding: 20px 24px 12px; border-bottom: 1px solid var(--line); }
+      h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: .04em; }
+      .meta { color: var(--muted); margin-top: 4px; }
+      main { display: grid; grid-template-columns: minmax(320px, 420px) 1fr;
+             height: calc(100vh - 74px); }
+      .list-pane { border-right: 1px solid var(--line); display: flex;
+                   flex-direction: column; min-width: 0; }
+      .controls { padding: 12px 16px; border-bottom: 1px solid var(--line);
+                  display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+      input[type=search] { flex: 1 1 140px; min-width: 0; background: var(--panel);
+                  color: var(--text); border: 1px solid var(--line); border-radius: 4px;
+                  padding: 5px 8px; font: inherit; }
+      button { background: var(--panel); color: var(--text); border: 1px solid var(--line);
+               border-radius: 4px; padding: 5px 10px; font: inherit; cursor: pointer; }
+      button:hover { border-color: var(--accent); color: var(--accent); }
+      button.active { border-color: var(--accent); color: var(--accent); }
+      .filters { display: flex; gap: 6px; flex-wrap: wrap; padding: 10px 16px 4px; }
+      .files { flex: 1; overflow: auto; margin: 0; padding: 4px 0 16px; list-style: none; }
+      .files li { padding: 7px 16px; border-left: 3px solid transparent; cursor: pointer; }
+      .files li:hover { background: var(--panel); }
+      .files li.sel { border-left-color: var(--accent); background: var(--panel); }
+      .fname { word-break: break-all; }
+      .fsub { color: var(--muted); font-size: 12px; }
+      .viewer { padding: 16px 20px; overflow: auto; min-width: 0; }
+      .viewer h2 { margin: 0 0 4px; font-size: 14px; word-break: break-all; }
+      .viewer .fsub { margin-bottom: 12px; }
+      .viewer a { color: var(--accent); }
+      pre { margin: 0; white-space: pre-wrap; word-break: break-word;
+            background: var(--panel); border: 1px solid var(--line); border-radius: 4px;
+            padding: 12px; max-height: calc(100vh - 220px); overflow: auto; }
+      .empty { color: var(--muted); padding: 24px 20px; }
+      .binary { color: var(--muted); padding: 16px 0; }
+      .err { color: #f7768e; padding: 12px 0; }
+      .live { display: inline-flex; align-items: center; gap: 6px; color: var(--muted);
+              font-size: 12px; cursor: pointer; user-select: none; }
+      @media (max-width: 800px) {
+        main { grid-template-columns: 1fr; height: auto; }
+        .list-pane { border-right: 0; border-bottom: 1px solid var(--line); max-height: 50vh; }
+      }
+    </style>
+    </head>
+    <body>
+    <header>
+      <h1>evilmaid collector</h1>
+      <div class="meta" id="meta">loading…</div>
+    </header>
+    <main>
+      <section class="list-pane">
+        <div class="controls">
+          <input type="search" id="search" placeholder="filter files" autocomplete="off">
+          <button id="refresh">Refresh</button>
+          <label class="live"><input type="checkbox" id="auto"> auto</label>
+        </div>
+        <div class="filters" id="filters"></div>
+        <ul class="files" id="files"></ul>
+      </section>
+      <section class="viewer" id="viewer">
+        <div class="empty">Select a file to preview.</div>
+      </section>
+    </main>
+    <script>
+    const state = { files: [], filter: 'all', query: '', selected: null };
+    const $ = id => document.getElementById(id);
+    const fmtSize = n => n < 1024 ? n + ' B' : n < 1048576 ? (n/1024).toFixed(1) + ' KB'
+      : (n/1048576).toFixed(1) + ' MB';
+    const fmtTime = t => new Date(t * 1000).toLocaleString();
+
+    function endpoint(f) { return f.endpoint || 'other'; }
+
+    function renderFilters() {
+      const counts = {};
+      state.files.forEach(f => { const e = endpoint(f); counts[e] = (counts[e] || 0) + 1; });
+      const names = ['all', ...Object.keys(counts).sort()];
+      const box = $('filters');
+      box.innerHTML = '';
+      names.forEach(name => {
+        const b = document.createElement('button');
+        b.textContent = name === 'all' ? `all ${state.files.length}`
+          : `${name} ${counts[name]}`;
+        if (name === state.filter) b.className = 'active';
+        b.onclick = () => { state.filter = name; renderFilters(); renderList(); };
+        box.appendChild(b);
+      });
+    }
+
+    function visibleFiles() {
+      const q = state.query.toLowerCase();
+      return state.files.filter(f => {
+        if (state.filter !== 'all' && endpoint(f) !== state.filter) return false;
+        return !q || f.name.toLowerCase().includes(q);
+      });
+    }
+
+    function renderList() {
+      const ul = $('files');
+      ul.innerHTML = '';
+      const list = visibleFiles();
+      if (!list.length) {
+        const li = document.createElement('li');
+        li.className = 'fsub';
+        li.textContent = 'no matching files';
+        ul.appendChild(li);
+        return;
+      }
+      list.forEach(f => {
+        const li = document.createElement('li');
+        if (state.selected === f.name) li.className = 'sel';
+        const n = document.createElement('div');
+        n.className = 'fname';
+        n.textContent = f.name;
+        const s = document.createElement('div');
+        s.className = 'fsub';
+        s.textContent = `${endpoint(f)} · ${fmtSize(f.size)} · ${fmtTime(f.mtime)}`;
+        li.append(n, s);
+        li.onclick = () => { state.selected = f.name; renderList(); openFile(f.name); };
+        ul.appendChild(li);
+      });
+    }
+
+    async function openFile(name) {
+      const v = $('viewer');
+      v.innerHTML = '<div class="empty">loading…</div>';
+      try {
+        const r = await fetch('api/file/' + encodeURIComponent(name));
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || r.statusText);
+        const h = document.createElement('h2');
+        h.textContent = name;
+        const meta = document.createElement('div');
+        meta.className = 'fsub';
+        meta.textContent = `${endpoint(data)} · ${fmtSize(data.size)} · ${fmtTime(data.mtime)} · `;
+        const dl = document.createElement('a');
+        dl.href = 'download/' + encodeURIComponent(name);
+        dl.textContent = 'download';
+        meta.appendChild(dl);
+        v.innerHTML = '';
+        v.append(h, meta);
+        if (data.binary) {
+          const b = document.createElement('div');
+          b.className = 'binary';
+          b.textContent = 'Binary file — use download.';
+          v.appendChild(b);
+        } else {
+          const pre = document.createElement('pre');
+          pre.textContent = data.content;
+          v.appendChild(pre);
+          if (data.truncated) {
+            const t = document.createElement('div');
+            t.className = 'fsub';
+            t.textContent = 'Preview truncated to 512 KB — use download for the full file.';
+            v.appendChild(t);
+          }
+        }
+      } catch (e) {
+        v.innerHTML = '';
+        const d = document.createElement('div');
+        d.className = 'err';
+        d.textContent = 'Failed to load: ' + e.message;
+        v.appendChild(d);
+      }
+    }
+
+    async function refresh() {
+      try {
+        const r = await fetch('api/files');
+        if (!r.ok) throw new Error(r.statusText);
+        const data = await r.json();
+        state.files = data.files;
+        $('meta').textContent = `${data.files.length} files · ${fmtSize(data.total_size)} · updated ${new Date().toLocaleTimeString()}`;
+        const names = new Set(state.files.map(f => f.name));
+        if (state.selected && !names.has(state.selected)) state.selected = null;
+        renderFilters();
+        renderList();
+      } catch (e) {
+        $('meta').textContent = 'refresh failed: ' + e.message;
+      }
+    }
+
+    $('search').addEventListener('input', e => { state.query = e.target.value; renderList(); });
+    $('refresh').addEventListener('click', refresh);
+    $('auto').addEventListener('change', e => {
+      clearInterval(window._timer);
+      if (e.target.checked) window._timer = setInterval(refresh, 10000);
+    });
+    refresh();
+    </script>
+    </body>
+    </html>
+    """
+
+
+    def list_files():
+        files = []
+        total = 0
+        try:
+            entries = list(os.scandir(OUT))
+        except FileNotFoundError:
+            entries = []
+        for entry in entries:
+            try:
+                if not entry.is_file():
+                    continue
+                st = entry.stat()
+            except OSError:
+                continue
+            parts = entry.name.split("_")
+            endpoint = re.sub(r"[^a-z]", "", parts[-1].lower()) if len(parts) > 1 else "other"
+            files.append({
+                "name": entry.name,
+                "size": st.st_size,
+                "mtime": st.st_mtime,
+                "endpoint": endpoint or "other",
+            })
+            total += st.st_size
+        files.sort(key=lambda f: (f["mtime"], f["name"]), reverse=True)
+        return files, total
+
+
+    def safe_name(raw):
+        name = unquote(raw)
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            return None
+        if os.path.basename(name) != name:
+            return None
+        path = os.path.join(OUT, name)
+        try:
+            if os.path.commonpath([os.path.realpath(OUT), os.path.realpath(path)]) != os.path.realpath(OUT):
+                return None
+        except ValueError:
+            return None
+        return name
+
+
+    def is_binary(data):
+        if b"\x00" in data[:8192]:
+            return True
+        try:
+            data[:8192].decode("utf-8")
+            return False
+        except UnicodeDecodeError:
+            return True
+
+
+    class Handler(BaseHTTPRequestHandler):
+        def _send(self, status, body, ctype="application/json; charset=utf-8", extra=None):
+            if isinstance(body, str):
+                body = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            if extra:
+                for k, v in extra.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _json(self, status, obj):
+            self._send(status, json.dumps(obj))
+
+        def do_HEAD(self):
+            self.do_GET()
+
+        def do_GET(self):
+            path = urlparse(self.path).path
+            if path == "/healthz":
+                self._send(200, "ok", "text/plain; charset=utf-8")
+                return
+            if path == "/":
+                self._send(200, INDEX_HTML, "text/html; charset=utf-8", {
+                    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:",
+                })
+                return
+            if path == "/api/files":
+                files, total = list_files()
+                self._json(200, {"files": files, "total_size": total})
+                return
+            if path.startswith("/api/file/"):
+                name = safe_name(path[len("/api/file/"):])
+                full = os.path.join(OUT, name) if name else None
+                if not full or not os.path.isfile(full):
+                    self._json(404, {"error": "not found"})
+                    return
+                try:
+                    st = os.stat(full)
+                    with open(full, "rb") as f:
+                        data = f.read(MAX_PREVIEW + 1)
+                except OSError:
+                    self._json(404, {"error": "not found"})
+                    return
+                truncated = len(data) > MAX_PREVIEW
+                data = data[:MAX_PREVIEW]
+                binary = is_binary(data)
+                parts = name.split("_")
+                endpoint = re.sub(r"[^a-z]", "", parts[-1].lower()) if len(parts) > 1 else "other"
+                obj = {
+                    "name": name,
+                    "size": st.st_size,
+                    "mtime": st.st_mtime,
+                    "endpoint": endpoint or "other",
+                    "binary": binary,
+                    "truncated": truncated,
+                }
+                if not binary:
+                    obj["content"] = data.decode("utf-8", errors="replace")
+                self._json(200, obj)
+                return
+            if path.startswith("/download/"):
+                name = safe_name(path[len("/download/"):])
+                full = os.path.join(OUT, name) if name else None
+                if not full or not os.path.isfile(full):
+                    self._send(404, "not found", "text/plain; charset=utf-8")
+                    return
+                try:
+                    with open(full, "rb") as f:
+                        data = f.read()
+                except OSError:
+                    self._send(404, "not found", "text/plain; charset=utf-8")
+                    return
+                self._send(200, data, "application/octet-stream", {
+                    "Content-Disposition": f'attachment; filename="{quote(name)}"',
+                })
+                return
+            self._json(404, {"error": "not found"})
+
+        def log_message(self, *args):
+            pass
+
+
+    if __name__ == "__main__":
+        os.makedirs(OUT, exist_ok=True)
+        srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+        print(f"viewer listening on :{PORT}, reading {os.path.abspath(OUT)}/")
+        srv.serve_forever()
