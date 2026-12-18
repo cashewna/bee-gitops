@@ -26,7 +26,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: prune-stale
-              image: curlimages/curl:8.11.1
+              image: curlimages/curl:8.24.0
               imagePullPolicy: IfNotPresent
               securityContext:
                 allowPrivilegeEscalation: false
