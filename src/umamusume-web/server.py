@@ -194,21 +194,27 @@ def _decode_body(body):
 DISCORD_URL_RE = re.compile(rb"1/0/(https://discord\.com/api/[^\x00]{4,400})")
 
 
-def _dc_message(msg, channel_id, messages, channels):
+def _dc_message(msg, channel_id, messages):
     if not isinstance(msg, dict) or "id" not in msg or "content" not in msg:
         return
-    author = msg.get("author") or {}
+    msg_id = msg.get("id")
+    if msg_id is None or str(msg_id) == "":
+        return
+    raw_author = msg.get("author")
+    author = raw_author if isinstance(raw_author, dict) else {}
     avatar = author.get("avatar")
-    uid = author.get("id") or ""
+    uid = str(author.get("id") or "")
+    raw_attachments = msg.get("attachments")
+    raw_embeds = msg.get("embeds")
     entry = {
-        "id": str(msg.get("id")),
+        "id": str(msg_id),
         "channel_id": str(channel_id),
         "author": author.get("global_name") or author.get("username") or "unknown",
         "username": author.get("username") or "",
         "author_id": uid,
         "avatar_url": f"https://cdn.discordapp.com/avatars/{uid}/{avatar}.png?size=64" if uid and avatar else None,
         "content": msg.get("content") or "",
-        "timestamp": msg.get("timestamp") or "",
+        "timestamp": str(msg.get("timestamp") or ""),
         "attachments": [
             {
                 "filename": a.get("filename"),
@@ -216,7 +222,7 @@ def _dc_message(msg, channel_id, messages, channels):
                 "url": a.get("url"),
                 "content_type": a.get("content_type"),
             }
-            for a in (msg.get("attachments") or [])
+            for a in (raw_attachments if isinstance(raw_attachments, list) else [])
             if isinstance(a, dict)
         ],
         "embeds": [
@@ -226,13 +232,12 @@ def _dc_message(msg, channel_id, messages, channels):
                 "url": e.get("url"),
                 "provider": (e.get("provider") or {}).get("name") if isinstance(e.get("provider"), dict) else None,
             }
-            for e in (msg.get("embeds") or [])
+            for e in (raw_embeds if isinstance(raw_embeds, list) else [])
             if isinstance(e, dict)
         ],
         "edited": bool(msg.get("edited_timestamp")),
     }
     messages[entry["id"]] = entry
-    channels[entry["channel_id"]] = channels.get(entry["channel_id"], 0) + 1
 
 
 def parse_discord(path):
@@ -246,8 +251,11 @@ def parse_discord(path):
     history_blobs = []
     with z:
         for info in z.infolist():
-            base = os.path.basename(info.filename)
-            if "/cache/" in "/" + info.filename and (base.startswith("data_") or base.startswith("f_")):
+            if info.is_dir():
+                continue
+            norm = info.filename.replace("\\", "/")
+            base = norm.rsplit("/", 1)[-1]
+            if "/cache/" in ("/" + norm.lower()) and (base.startswith("data_") or base.startswith("f_")):
                 try:
                     files[base] = z.read(info)
                 except Exception:
@@ -265,7 +273,6 @@ def parse_discord(path):
             url = m.group(1).decode("ascii", "replace")
             if "/messages" not in url or url in seen:
                 continue
-            seen.add(url)
             start = m.start() - 96
             if start < 0 or start + 72 > len(data):
                 continue
@@ -276,29 +283,30 @@ def parse_discord(path):
                 continue
             body = _decode_body(_read_stream(files, addrs[1], sizes[1]))
             try:
-                j = json.loads(body)
+                j = json.loads(body.decode("utf-8-sig"))
             except Exception:
                 continue
+            seen.add(url)
             items = j if isinstance(j, list) else [j]
             cm = re.search(r"/channels/(\d+)/messages", url)
             channel_id = cm.group(1) if cm else "unknown"
             for msg in items:
-                _dc_message(msg, channel_id, messages, channels)
+                _dc_message(msg, channel_id, messages)
     for base, blob in history_blobs:
         try:
-            items = json.loads(blob)
+            items = json.loads(blob.decode("utf-8-sig"))
         except Exception:
             continue
         if isinstance(items, dict):
-            items = items.get("messages") or [items]
+            items = items["messages"] if isinstance(items.get("messages"), list) else [items]
         if not isinstance(items, list):
             continue
         m = re.search(r"history_(\d+)", base)
         fallback_ch = m.group(1) if m else "unknown"
         for msg in items:
             ch = str((msg or {}).get("channel_id") or fallback_ch) if isinstance(msg, dict) else fallback_ch
-            _dc_message(msg, ch, messages, channels)
-    mslist = sorted(messages.values(), key=lambda x: x["timestamp"] or "")
+            _dc_message(msg, ch, messages)
+    mslist = sorted(messages.values(), key=lambda x: (x["timestamp"] or "", x["id"]))
     channels = {}
     for msg in mslist:
         channels[msg["channel_id"]] = channels.get(msg["channel_id"], 0) + 1

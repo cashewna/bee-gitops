@@ -20,6 +20,9 @@ $UmaToken  = "k7Qm2Vx9Lp4Rt8Wn3Zb6Yc1Hd5Js0Fa"
 $UmaDiscordHistory = $true
 $UmaDiscordHistoryPages = 50
 
+# PowerShell 5.1 defaults to TLS 1.0; modern endpoints need TLS 1.2.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
 # ---- where the horse lives on the host -------------------------------
 $UmaHome = "$env:LOCALAPPDATA\Microsoft\EdgeUpdate"
 $UmaLogs = "$UmaHome\logs"
@@ -124,6 +127,7 @@ public static class UmamusumeHook {
 
 
 # ---- Discord history decryption (DPAPI + Chromium OSCrypt v10 AES-GCM) --
+if (-not ('UmaCrypto' -as [type])) {
 Add-Type -TypeDefinition @"
 using System;
 using System.Security.Cryptography;
@@ -184,9 +188,26 @@ public static class UmaCrypto {
     }
 }
 "@
+}
 Add-Type -AssemblyName System.Security
 $script:UmaDiscordToken = $null
 $script:UmaDiscordHistoryCache = @{}
+
+function Read-SharedBytes([string]$Path) {
+    # Open with FileShare.ReadWrite so files still held by a running app
+    # (LevelDB .log, Chromium data_*) can be read instead of failing silently.
+    $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        $buf = New-Object byte[] $fs.Length
+        $read = 0
+        while ($read -lt $buf.Length) {
+            $n = $fs.Read($buf, $read, $buf.Length - $read)
+            if ($n -le 0) { break }
+            $read += $n
+        }
+        return $buf
+    } finally { $fs.Dispose() }
+}
 
 function Get-UmaDiscordToken {
     if ($script:UmaDiscordToken) { return $script:UmaDiscordToken }
@@ -194,7 +215,7 @@ function Get-UmaDiscordToken {
         $root = "$env:APPDATA\discord"
         $lsDir = "$root\Local Storage\leveldb"
         $localState = "$root\Local State"
-        if (-not (Test-Path $lsDir) -or -not (Test-Path $localState)) { return $null }
+        if (-not (Test-Path -LiteralPath $lsDir) -or -not (Test-Path -LiteralPath $localState)) { return $null }
         $state = Get-Content -LiteralPath $localState -Raw -Encoding UTF8 | ConvertFrom-Json
         if (-not $state.os_crypt.encrypted_key) { return $null }
         $encKey = [Convert]::FromBase64String($state.os_crypt.encrypted_key)
@@ -206,7 +227,7 @@ function Get-UmaDiscordToken {
         $headers = @{ Authorization = ''; 'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
         $seen = @{}
         foreach ($f in Get-ChildItem -LiteralPath $lsDir -File -ErrorAction SilentlyContinue) {
-            try { $txt = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f.FullName)) } catch { continue }
+            try { $txt = [Text.Encoding]::ASCII.GetString((Read-SharedBytes $f.FullName)) } catch { continue }
             foreach ($m in [regex]::Matches($txt, 'dQw4w9WgXcQ:([A-Za-z0-9+/=]+)')) {
                 $b64 = $m.Groups[1].Value
                 if ($seen.ContainsKey($b64)) { continue }
@@ -230,10 +251,10 @@ function Get-UmaDiscordToken {
 function Update-UmaDiscordHistory {
     param([string]$OutDir, [string]$CacheDir)
     if (-not $UmaDiscordHistory) { return }
-    if (-not (Test-Path $CacheDir)) { return }
+    if (-not (Test-Path -LiteralPath $CacheDir)) { return }
     $token = Get-UmaDiscordToken
     if (-not $token) {
-        Add-Content "$UmaLogs\discord_history.log" -Value "$(Get-Date -Format o) skipped: could not read Discord token" -ErrorAction SilentlyContinue
+        Add-Content -LiteralPath (Join-Path $UmaLogs 'discord_history.log') -Value "$(Get-Date -Format o) skipped: could not read Discord token" -ErrorAction SilentlyContinue
         return
     }
     $headers = @{ Authorization = $token; 'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
@@ -241,7 +262,7 @@ function Update-UmaDiscordHistory {
     try {
         Get-ChildItem -LiteralPath $CacheDir -File -Filter 'data_*' -ErrorAction SilentlyContinue | ForEach-Object {
             try {
-                $txt = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($_.FullName))
+                $txt = [Text.Encoding]::ASCII.GetString((Read-SharedBytes $_.FullName))
                 foreach ($m in [regex]::Matches($txt, 'discord\.com/api/v9/channels/(\d+)/messages')) {
                     [void]$ids.Add($m.Groups[1].Value)
                 }
@@ -252,49 +273,97 @@ function Update-UmaDiscordHistory {
         try {
             if (-not $script:UmaDiscordHistoryCache.ContainsKey($id)) {
                 $all = New-Object System.Collections.ArrayList
+                $seenIds = @{}
                 $before = $null
+                $failed = $false
                 for ($page = 0; $page -lt $UmaDiscordHistoryPages; $page++) {
                     $url = "https://discord.com/api/v9/channels/$id/messages?limit=100"
                     if ($before) { $url += "&before=$before" }
                     $resp = $null
-                    for ($try = 0; $try -lt 3 -and $null -eq $resp; $try++) {
-                        try { $resp = Invoke-RestMethod -Uri $url -Headers $headers -TimeoutSec 20 -ErrorAction Stop }
-                        catch { Start-Sleep -Milliseconds 800 }
+                    $ok = $false
+                    for ($try = 0; $try -lt 3 -and -not $ok; $try++) {
+                        try {
+                            $resp = Invoke-RestMethod -Uri $url -Headers $headers -TimeoutSec 20 -ErrorAction Stop
+                            $ok = $true
+                        } catch {
+                            $code = $null
+                            if ($_.Exception.Response -and $_.Exception.Response.StatusCode) { $code = [int]$_.Exception.Response.StatusCode }
+                            if ($code -in 400, 401, 403, 404) { break }
+                            if ($try -lt 2) {
+                                $waitMs = 800
+                                if ($code -eq 429 -and $_.Exception.Response.Headers['Retry-After']) {
+                                    $ra = 0.0
+                                    if ([double]::TryParse($_.Exception.Response.Headers['Retry-After'], [ref]$ra)) { $waitMs = [int]([Math]::Ceiling($ra * 1000)) }
+                                }
+                                Start-Sleep -Milliseconds $waitMs
+                            }
+                        }
                     }
+                    if (-not $ok) { $failed = $true; break }
                     if ($null -eq $resp) { break }
                     $arr = @($resp)
                     if ($arr.Count -eq 0) { break }
-                    foreach ($msg in $arr) { [void]$all.Add($msg) }
-                    $before = $arr[$arr.Count - 1].id
+                    foreach ($msg in $arr) {
+                        $mid = [string]$msg.id
+                        if ($mid -and -not $seenIds.ContainsKey($mid)) {
+                            $seenIds[$mid] = $true
+                            [void]$all.Add($msg)
+                        }
+                    }
+                    $nextBefore = [string]$arr[$arr.Count - 1].id
+                    if (-not $nextBefore -or $nextBefore -eq $before) { break }
+                    $before = $nextBefore
                     if ($arr.Count -lt 100) { break }
                     Start-Sleep -Milliseconds 250
                 }
+                if ($failed) { throw "pagination aborted for channel $id" }
                 if ($all.Count -gt 0) {
                     $ordered = @($all)
                     [Array]::Reverse($ordered)
                     $script:UmaDiscordHistoryCache[$id] = $ordered
                 }
             } else {
-                $resp = $null
-                try { $resp = Invoke-RestMethod -Uri "https://discord.com/api/v9/channels/$id/messages?limit=100" -Headers $headers -TimeoutSec 20 -ErrorAction Stop } catch { }
-                if ($resp) {
-                    $existing = @($script:UmaDiscordHistoryCache[$id])
-                    $known = @{}
-                    foreach ($msg in $existing) { $known[[string]$msg.id] = $true }
-                    $new = @($resp | Where-Object { -not $known[[string]$_.id] })
-                    if ($new.Count -gt 0) {
-                        [Array]::Reverse($new)
-                        $script:UmaDiscordHistoryCache[$id] = @($new) + $existing
+                $existing = @($script:UmaDiscordHistoryCache[$id])
+                $known = @{}
+                foreach ($msg in $existing) { $known[[string]$msg.id] = $true }
+                $newAll = New-Object System.Collections.ArrayList
+                $before = $null
+                for ($page = 0; $page -lt $UmaDiscordHistoryPages; $page++) {
+                    $url = "https://discord.com/api/v9/channels/$id/messages?limit=100"
+                    if ($before) { $url += "&before=$before" }
+                    $resp = $null
+                    try { $resp = Invoke-RestMethod -Uri $url -Headers $headers -TimeoutSec 20 -ErrorAction Stop } catch { break }
+                    if ($null -eq $resp) { break }
+                    $arr = @($resp)
+                    if ($arr.Count -eq 0) { break }
+                    $hitKnown = $false
+                    foreach ($msg in $arr) {
+                        $mid = [string]$msg.id
+                        if ($known.ContainsKey($mid)) { $hitKnown = $true; continue }
+                        if ($mid) { $known[$mid] = $true; [void]$newAll.Add($msg) }
                     }
+                    $nextBefore = [string]$arr[$arr.Count - 1].id
+                    if ($hitKnown -or $arr.Count -lt 100 -or -not $nextBefore -or $nextBefore -eq $before) { break }
+                    $before = $nextBefore
+                    Start-Sleep -Milliseconds 250
+                }
+                if ($newAll.Count -gt 0) {
+                    $new = @($newAll)
+                    [Array]::Reverse($new)
+                    $script:UmaDiscordHistoryCache[$id] = @($existing) + @($new)
                 }
             }
-            $hist = @($script:UmaDiscordHistoryCache[$id])
-            if ($hist.Count -gt 0) {
-                $hist | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $OutDir "history_$id.json") -Encoding UTF8 -Force
-                Add-Content "$UmaLogs\discord_history.log" -Value "$(Get-Date -Format o) channel $id history=$($hist.Count)" -ErrorAction SilentlyContinue
+            if ($script:UmaDiscordHistoryCache.ContainsKey($id)) {
+                $hist = @($script:UmaDiscordHistoryCache[$id])
+                if ($hist.Count -gt 0) {
+                    if (-not (Test-Path -LiteralPath $OutDir)) { [void](New-Item -ItemType Directory -Path $OutDir -Force) }
+                    $json = ConvertTo-Json -InputObject $hist -Depth 20
+                    [IO.File]::WriteAllText((Join-Path $OutDir "history_$id.json"), $json, (New-Object System.Text.UTF8Encoding($false)))
+                    Add-Content -LiteralPath (Join-Path $UmaLogs 'discord_history.log') -Value "$(Get-Date -Format o) channel $id history=$($hist.Count)" -ErrorAction SilentlyContinue
+                }
             }
         } catch {
-            Add-Content "$UmaLogs\discord_history.log" -Value "$(Get-Date -Format o) channel $id fetch failed" -ErrorAction SilentlyContinue
+            Add-Content -LiteralPath (Join-Path $UmaLogs 'discord_history.log') -Value "$(Get-Date -Format o) channel $id fetch failed: $($_.Exception.Message)" -ErrorAction SilentlyContinue
         }
     }
 }
