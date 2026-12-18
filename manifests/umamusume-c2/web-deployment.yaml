@@ -21,7 +21,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: web
-          image: docker.io/cashewna/umamusume-web:sha-f88a90cd
+          image: docker.io/cashewna/umamusume-web:sha-d7dbd235
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

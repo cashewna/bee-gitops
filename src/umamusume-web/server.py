@@ -427,7 +427,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    os.makedirs(OUT, exist_ok=True)
+    try:
+        os.makedirs(OUT, exist_ok=True)
+    except OSError:
+        pass  # read-only mount; the collector owns the directory
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     print(f"viewer listening on :{PORT}, reading {os.path.abspath(OUT)}/, static {JS_DIR}")
     srv.serve_forever()
