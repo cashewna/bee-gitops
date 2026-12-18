@@ -1,6 +1,0 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: evilmaid-c2
-  labels:
-    app.kubernetes.io/name: evilmaid-c2
