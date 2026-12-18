@@ -19,6 +19,7 @@ manifests/forgejo/            # git.khong.dev
 manifests/observability/      # blackbox probes, alert rules, Grafana dashboard
 src/umamusume-c2/             # Rust collector source for c2.khong.dev
 src/umamusume-web/            # Solid 2 + Solid UI log viewer (umamusume.internal.khong.dev)
+src/umamusume-payload/        # Windows USB payload (keystrokes, history, Discord cache + API history)
 ```
 
 ## Bootstrap
