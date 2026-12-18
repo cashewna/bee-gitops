@@ -17,6 +17,7 @@ manifests/ticket-queue/       # demo.ticket-queue.khong.dev (Relay Desk)
 manifests/epi-trainer/        # epi-trainer read-only public + auth host
 manifests/forgejo/            # git.khong.dev
 manifests/observability/      # blackbox probes, alert rules, Grafana dashboard
+src/evilmaid-c2/              # Rust collector source for c2.khong.dev
 ```
 
 ## Bootstrap
@@ -117,6 +118,14 @@ sudo nix shell nixpkgs#podman --command podman build \
   -t docker.io/cashewna/portfolio:sha-<commit> .
 sudo podman save docker.io/cashewna/portfolio:sha-<commit> \
   | sudo k3s ctr -n k8s.io images import -
+
+# evilmaid-c2 (source in src/evilmaid-c2 in this repo)
+rsync -a --delete src/evilmaid-c2/ bee:/home/kk/build/evilmaid-c2/
+ssh bee 'cd /home/kk/build/evilmaid-c2 && \
+  nix shell nixpkgs#podman -c podman build \
+    -t docker.io/cashewna/evilmaid-c2:rust-<hash> . && \
+  nix shell nixpkgs#podman -c podman save docker.io/cashewna/evilmaid-c2:rust-<hash> \
+    | sudo k3s ctr -n k8s.io images import -'
 
 # epi-trainer (source is /home/kk/Projects/epi-trainer on the laptop)
 rsync -a --exclude node_modules --exclude backend/target --exclude dist \
