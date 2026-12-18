@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: umamusume-c2
+  namespace: umamusume-c2
+  labels:
+    app.kubernetes.io/name: umamusume-c2
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: umamusume-c2
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: umamusume-c2
+    spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: c2
+          # Static Rust binary built from src/umamusume-c2 on bee.
+          image: docker.io/cashewna/umamusume-c2:rust-bccb4930
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: C2_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: umamusume-c2-key
+                  key: C2_KEY
+            - name: C2_DATA_DIR
+              value: /data/collected
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: umamusume-c2-data

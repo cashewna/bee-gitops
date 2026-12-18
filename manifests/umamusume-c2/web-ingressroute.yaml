@@ -1,0 +1,38 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: umamusume-web
+  namespace: umamusume-c2
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`umamusume.internal.khong.dev`) || Host(`maid.internal.khong.dev`)
+      kind: Rule
+      middlewares:
+        - name: tailscale-only
+          namespace: kube-system
+      services:
+        - name: umamusume-web
+          port: 80
+  tls: {}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: umamusume-web-http
+  namespace: umamusume-c2
+spec:
+  entryPoints:
+    - web
+  routes:
+    - match: Host(`umamusume.internal.khong.dev`) || Host(`maid.internal.khong.dev`)
+      kind: Rule
+      middlewares:
+        - name: tailscale-only
+          namespace: kube-system
+        - name: redirect-https
+          namespace: kube-system
+      services:
+        - name: umamusume-web
+          port: 80
