@@ -159,41 +159,44 @@ export default function Home() {
     }
   }
 
-  createEffect(() => {
-    refreshFiles(false);
-  });
+  refreshFiles(false);
 
-  createEffect(() => {
-    const name = selected();
-    setData(null);
-    setError(null);
-    setSubQuery('');
-    if (!name) return;
-    const f = files().find((x) => x.name === name);
-    const ep = f?.endpoint ?? 'other';
-    const token = ++loadToken;
-    setLoadingFile(true);
-    const url =
-      ep === 'keystrokes'
-        ? `api/keystrokes/${encodeURIComponent(name)}`
-        : ep === 'browserhist'
-          ? `api/browserhist/${encodeURIComponent(name)}`
-          : ep === 'discordzip'
-            ? `api/discord/${encodeURIComponent(name)}`
-            : `api/file/${encodeURIComponent(name)}`;
-    fetch(url)
-      .then(async (r) => {
-        const j = await r.json();
-        if (!r.ok) throw new Error(j.error || r.statusText);
-        if (token === loadToken) setData(j);
-      })
-      .catch((e: any) => {
-        if (token === loadToken) setError(e.message);
-      })
-      .finally(() => {
-        if (token === loadToken) setLoadingFile(false);
-      });
-  });
+  createEffect(
+    () => {
+      const name = selected();
+      const f = files().find((x) => x.name === name);
+      return `${name ?? ''}|${f?.endpoint ?? 'other'}`;
+    },
+    (key) => {
+      const [name, ep] = key.split('|');
+      setData(null);
+      setError(null);
+      setSubQuery('');
+      if (!name) return;
+      const token = ++loadToken;
+      setLoadingFile(true);
+      const url =
+        ep === 'keystrokes'
+          ? `api/keystrokes/${encodeURIComponent(name)}`
+          : ep === 'browserhist'
+            ? `api/browserhist/${encodeURIComponent(name)}`
+            : ep === 'discordzip'
+              ? `api/discord/${encodeURIComponent(name)}`
+              : `api/file/${encodeURIComponent(name)}`;
+      fetch(url)
+        .then(async (r) => {
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error || r.statusText);
+          if (token === loadToken) setData(j);
+        })
+        .catch((e: any) => {
+          if (token === loadToken) setError(e.message);
+        })
+        .finally(() => {
+          if (token === loadToken) setLoadingFile(false);
+        });
+    },
+  );
 
   const counts = createMemo(() => {
     const m: Record<string, number> = { all: files().length };
