@@ -1,0 +1,42 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: job-workbench-prune-stale
+  namespace: job-workbench
+  labels:
+    app.kubernetes.io/name: job-workbench
+spec:
+  schedule: "0 6 * * *"
+  timeZone: "Australia/Sydney"
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  successfulJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          restartPolicy: OnFailure
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: prune-stale
+              image: curlimages/curl:8.11.1
+              imagePullPolicy: IfNotPresent
+              securityContext:
+                allowPrivilegeEscalation: false
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  curl -fsS --max-time 600 \
+                    -X POST \
+                    -H "Content-Type: application/json" \
+                    -d '{"dryRun":false,"concurrency":4}' \
+                    http://job-workbench.job-workbench.svc/api/jobs/prune-stale

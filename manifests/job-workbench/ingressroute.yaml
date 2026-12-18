@@ -1,0 +1,38 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: job-workbench
+  namespace: job-workbench
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`job.internal.khong.dev`)
+      kind: Rule
+      middlewares:
+        - name: tailscale-only
+          namespace: kube-system
+      services:
+        - name: job-workbench
+          port: 80
+  tls: {}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: job-workbench-http
+  namespace: job-workbench
+spec:
+  entryPoints:
+    - web
+  routes:
+    - match: Host(`job.internal.khong.dev`)
+      kind: Rule
+      middlewares:
+        - name: tailscale-only
+          namespace: kube-system
+        - name: redirect-https
+          namespace: kube-system
+      services:
+        - name: job-workbench
+          port: 80

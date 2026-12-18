@@ -164,3 +164,27 @@ spec:
           annotations:
             summary: "App updater watchdog has never succeeded"
             description: "The app-updater-watchdog CronJob has been present for over 26h without a successful run."
+        - alert: JobWorkbenchPruneFailed
+          expr: kube_job_status_failed{namespace="job-workbench",job_name=~"job-workbench-prune-stale-.*"} > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Job workbench stale-posting prune job {{ $labels.job_name }} failed"
+            description: "Check logs with: kubectl -n job-workbench logs job/{{ $labels.job_name }}"
+        - alert: JobWorkbenchPruneStale
+          expr: time() - kube_cronjob_status_last_successful_time{namespace="job-workbench",cronjob="job-workbench-prune-stale"} > 50 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Job workbench stale-posting prune has not succeeded in over 50h"
+            description: "The job-workbench-prune-stale CronJob normally runs daily at 06:00 Australia/Sydney."
+        - alert: JobWorkbenchPruneNeverSucceeded
+          expr: kube_cronjob_created{namespace="job-workbench",cronjob="job-workbench-prune-stale"} > 0 unless kube_cronjob_status_last_successful_time{namespace="job-workbench",cronjob="job-workbench-prune-stale"} > 0
+          for: 26h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Job workbench stale-posting prune has never succeeded"
+            description: "The job-workbench-prune-stale CronJob has been present for over 26h without a successful run."
