@@ -198,7 +198,11 @@ def parse_discord(path):
     messages = {}
     channels = {}
     files = {}
-    with zipfile.ZipFile(path) as z:
+    try:
+        z = zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, OSError):
+        return parse_generic(path)
+    with z:
         for info in z.infolist():
             base = os.path.basename(info.filename)
             if "/cache/" in "/" + info.filename and (base.startswith("data_") or base.startswith("f_")):
