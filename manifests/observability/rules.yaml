@@ -188,3 +188,27 @@ spec:
           annotations:
             summary: "Job workbench stale-posting prune has never succeeded"
             description: "The job-workbench-prune-stale CronJob has been present for over 26h without a successful run."
+        - alert: VaultwardenBackupFailed
+          expr: kube_job_status_failed{namespace="vaultwarden",job_name=~"vaultwarden-backup-.*"} > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Vaultwarden backup job {{ $labels.job_name }} failed"
+            description: "Check logs with: kubectl -n vaultwarden logs job/{{ $labels.job_name }}"
+        - alert: VaultwardenBackupStale
+          expr: time() - kube_cronjob_status_last_successful_time{namespace="vaultwarden",cronjob="vaultwarden-backup"} > 50 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Vaultwarden backup has not succeeded in over 50h"
+            description: "The vaultwarden-backup CronJob normally runs daily at 03:15 UTC."
+        - alert: VaultwardenBackupNeverSucceeded
+          expr: kube_cronjob_created{namespace="vaultwarden",cronjob="vaultwarden-backup"} > 0 unless kube_cronjob_status_last_successful_time{namespace="vaultwarden",cronjob="vaultwarden-backup"} > 0
+          for: 2h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Vaultwarden backup has never succeeded"
+            description: "The vaultwarden-backup CronJob has been present for over 2h without a successful run."

@@ -4,7 +4,7 @@ Three places hold credentials, and only one of them is a source of truth.
 
 | Place | Holds | Managed by |
 | --- | --- | --- |
-| OpenBao (`openbao` namespace) | `secret/cert-manager/cloudflare`, `secret/epi-trainer/basic-auth`, `secret/forgejo/github-mirror`, `secret/monitoring/*`, database and PKI engines | Argo CD installs the server; the mounts, auth roles and policies are a one-time bootstrap |
+| OpenBao (`openbao` namespace) | `secret/cert-manager/cloudflare`, `secret/epi-trainer/basic-auth`, `secret/forgejo/github-mirror`, `secret/vaultwarden/admin`, `secret/monitoring/*`, database and PKI engines | Argo CD installs the server; the mounts, auth roles and policies are a one-time bootstrap |
 | Kubernetes Secrets | copies synced by External Secrets Operator from OpenBao | ESO, `manifests/openbao/externalsecrets.yaml` and `manifests/observability-secrets/eso.yaml` |
 | `/var/lib/secrets` on the host | bootstrap credentials and host-only consumers | root, out of band |
 
@@ -122,6 +122,9 @@ These cannot live in OpenBao, because OpenBao needs them to start.
 - `/var/lib/secrets/cloudflare.env` is read by the host's ACME client for the
   `mail.khong.dev` certificate. The same token is also in OpenBao for
   cert-manager; a rotation updates both.
+- `/var/lib/secrets/vaultwarden-admin-token` (0600 root) holds the plaintext
+  Vaultwarden admin token; its Argon2id PHC hash is stored in OpenBao at
+  `secret/vaultwarden/admin` (`ADMIN_TOKEN`) and synced by ESO.
 
 Stalwart receives its secrets through systemd `LoadCredential=`, so they are
 read from `/var/lib/secrets` at unit start rather than copied into the Nix

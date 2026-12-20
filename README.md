@@ -16,6 +16,7 @@ manifests/portfolio/          # portfolio.khong.dev
 manifests/ticket-queue/       # demo.ticket-queue.khong.dev (Relay Desk)
 manifests/epi-trainer/        # epi-trainer read-only public + auth host
 manifests/forgejo/            # git.khong.dev
+manifests/vaultwarden/        # vault.khong.dev (admin at vault.internal.khong.dev/admin)
 manifests/observability/      # blackbox probes, alert rules, Grafana dashboard
 src/umamusume-c2/             # Rust collector source for c2.khong.dev
 src/umamusume-web/            # Solid 2 + Solid UI log viewer (umamusume.internal.khong.dev)
@@ -159,6 +160,7 @@ Cloudflare zone `khong.dev`. Create DNS-only A records to `137.23.18.86`:
 - `epi-trainer-auth.khong.dev` (basic auth; full editor/judge)
 - `grafana.khong.dev` (dashboard UI; login required)
 - `git.khong.dev` (Forgejo Git hosting)
+- `vault.khong.dev` (Vaultwarden; `/admin` restricted to Tailscale, also reachable at `vault.internal.khong.dev/admin`)
 - `*.internal.khong.dev` -> `100.64.0.3` (Tailscale-only wildcard for internal UIs such as `argocd.internal.khong.dev`)
 
 The apex `khong.dev` stays on Porkbun parking and is not touched. Mail records
