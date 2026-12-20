@@ -1,0 +1,110 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: vaultwarden-backup
+  namespace: vaultwarden
+  labels:
+    app.kubernetes.io/name: vaultwarden
+spec:
+  schedule: "15 3 * * *"
+  timeZone: "UTC"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: vaultwarden-backup
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: backup
+              image: python:3.13-alpine
+              imagePullPolicy: IfNotPresent
+              command:
+                - python3
+                - -u
+                - -c
+                - |
+                  import datetime as dt
+                  import glob
+                  import os
+                  import sqlite3
+                  import sys
+                  import tarfile
+                  import tempfile
+
+                  DATA_DIR = "/data"
+                  BACKUP_DIR = "/backups"
+                  DB_PATH = os.path.join(DATA_DIR, "db.sqlite3")
+                  RETENTION_DAYS = 14
+
+                  if not os.path.isfile(DB_PATH):
+                      print(f"error: database not found at {DB_PATH}", file=sys.stderr)
+                      sys.exit(1)
+
+                  os.makedirs(BACKUP_DIR, exist_ok=True)
+                  stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                  final_archive = os.path.join(BACKUP_DIR, f"vaultwarden-{stamp}.tar.gz")
+                  tmp_archive = f"{final_archive}.tmp"
+
+                  with tempfile.TemporaryDirectory(prefix=".vw-backup-", dir=BACKUP_DIR) as tmp_dir:
+                      snap_db = os.path.join(tmp_dir, "db.sqlite3")
+                      src = sqlite3.connect(DB_PATH, timeout=30)
+                      try:
+                          dst = sqlite3.connect(snap_db)
+                          try:
+                              src.backup(dst)
+                              result = dst.execute("PRAGMA integrity_check").fetchall()
+                              if result != [("ok",)]:
+                                  print(f"error: integrity_check failed: {result}", file=sys.stderr)
+                                  sys.exit(1)
+                          finally:
+                              dst.close()
+                      finally:
+                          src.close()
+
+                      with tarfile.open(tmp_archive, "w:gz") as tar:
+                          tar.add(snap_db, arcname="db.sqlite3")
+                          for rsa_path in sorted(glob.glob(os.path.join(DATA_DIR, "rsa_key*"))):
+                              tar.add(rsa_path, arcname=os.path.basename(rsa_path))
+                          for extra in ("attachments", "sends", "config.json"):
+                              extra_path = os.path.join(DATA_DIR, extra)
+                              if os.path.exists(extra_path):
+                                  tar.add(extra_path, arcname=extra)
+
+                      os.replace(tmp_archive, final_archive)
+
+                  size = os.path.getsize(final_archive)
+                  print(f"backup ok: {final_archive} ({size} bytes)")
+
+                  cutoff = dt.datetime.now(dt.timezone.utc).timestamp() - RETENTION_DAYS * 86400
+                  archives = sorted(glob.glob(os.path.join(BACKUP_DIR, "vaultwarden-*.tar.gz")))
+                  removed = 0
+                  for path in archives[:-1]:
+                      if os.path.getmtime(path) < cutoff:
+                          os.remove(path)
+                          removed += 1
+                  print(f"retention: kept {len(archives) - removed}, removed {removed}")
+              volumeMounts:
+                - name: data
+                  mountPath: /data
+                - name: backups
+                  mountPath: /backups
+              resources:
+                requests:
+                  cpu: 25m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: vaultwarden-data
+            - name: backups
+              persistentVolumeClaim:
+                claimName: vaultwarden-backups
