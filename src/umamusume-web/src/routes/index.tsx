@@ -27,6 +27,7 @@ type Embed = { title?: string; description?: string; url?: string; provider?: st
 type Msg = {
   id: string;
   channel_id: string;
+  channel_name?: string;
   author: string;
   username: string;
   avatar_url: string | null;
@@ -36,7 +37,7 @@ type Msg = {
   embeds: Embed[];
   edited: boolean;
 };
-type DcData = { kind: string; messages: Msg[]; channels: Record<string, number>; message_count: number };
+type DcData = { kind: string; messages: Msg[]; channels: Record<string, number>; channel_names?: Record<string, string>; message_count: number };
 type GenData = { kind: string; binary: boolean; truncated: boolean; content: string | null; size: number };
 
 const ENDPOINT_LABEL: Record<string, string> = {
@@ -498,9 +499,11 @@ export default function Home() {
                               <div class="flex h-full min-h-0 flex-col">
                                 <div class="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-xs text-muted-foreground">
                                   <span>
-                                    {d().message_count} messages · channel {Object.keys(d().channels)[0] ?? '—'}
+                                    {d().message_count} messages · {Object.keys(d().channels).length} channel(s)
                                   </span>
-                                  <span>from {Object.keys(d().channels).length} cached channel(s)</span>
+                                  <span class="truncate" title={Object.keys(d().channels).join(', ')}>
+                                    {Object.values(d().channel_names ?? {}).join(', ') || Object.keys(d().channels)[0] || '—'}
+                                  </span>
                                 </div>
                                 <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-6">
                                   <Show when={d().messages.length > 0} fallback={<div class="py-12 text-center text-sm text-muted-foreground">No Discord messages found in this snapshot.</div>}>
@@ -520,6 +523,9 @@ export default function Home() {
                                                 </span>
                                                 <Show when={m.edited}>
                                                   <span class="text-[10px] text-muted-foreground">(edited)</span>
+                                                </Show>
+                                                <Show when={Object.keys(d().channels).length > 1 && m.channel_name}>
+                                                  <span class="text-[10px] text-muted-foreground">DM · {m.channel_name}</span>
                                                 </Show>
                                               </div>
                                               <Show when={m.content}>

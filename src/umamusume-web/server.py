@@ -249,6 +249,7 @@ def parse_discord(path):
     except (zipfile.BadZipFile, OSError):
         return parse_generic(path)
     history_blobs = []
+    channel_names = {}
     with z:
         for info in z.infolist():
             if info.is_dir():
@@ -263,6 +264,13 @@ def parse_discord(path):
             elif base.startswith("history_") and base.endswith(".json"):
                 try:
                     history_blobs.append((base, z.read(info)))
+                except Exception:
+                    pass
+            elif base == "channels.json":
+                try:
+                    parsed_names = json.loads(z.read(info).decode("utf-8-sig"))
+                    if isinstance(parsed_names, dict):
+                        channel_names = {str(k): str(v) for k, v in parsed_names.items() if v}
                 except Exception:
                     pass
     for fn, data in list(files.items()):
@@ -310,10 +318,13 @@ def parse_discord(path):
     channels = {}
     for msg in mslist:
         channels[msg["channel_id"]] = channels.get(msg["channel_id"], 0) + 1
+        if msg["channel_id"] in channel_names:
+            msg["channel_name"] = channel_names[msg["channel_id"]]
     return {
         "kind": "discordzip",
         "messages": mslist,
         "channels": channels,
+        "channel_names": {cid: channel_names[cid] for cid in channels if cid in channel_names},
         "message_count": len(mslist),
         "cache_files": len(files),
     }
