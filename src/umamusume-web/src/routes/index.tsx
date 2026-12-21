@@ -88,6 +88,19 @@ function fmtDay(ts: number | string) {
   return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+function latestChannelId(d: DcData) {
+  let best: string | null = null;
+  let bestTs = -1;
+  for (const m of d.messages ?? []) {
+    const ts = Date.parse(m.timestamp) || 0;
+    if (ts > bestTs) {
+      bestTs = ts;
+      best = m.channel_id;
+    }
+  }
+  return best;
+}
+
 function hostOf(url: string) {
   try {
     const u = new URL(url);
@@ -200,7 +213,10 @@ export default function Home() {
         .then(async (r) => {
           const j = await r.json();
           if (!r.ok) throw new Error(j.error || r.statusText);
-          if (token === loadToken) setData(j);
+          if (token === loadToken) {
+            setData(j);
+            if (j.kind === 'discordzip') setDcChannel(latestChannelId(j));
+          }
         })
         .catch((e: any) => {
           if (token === loadToken) setError(e.message);
@@ -292,13 +308,6 @@ export default function Home() {
     const ch = dcChannel();
     if (!ch) return d.messages ?? [];
     return (d.messages ?? []).filter((m) => m.channel_id === ch);
-  });
-
-  createEffect(() => {
-    const d = data() as DcData | null;
-    if (!d || d.kind !== 'discordzip') return;
-    const list = conversations();
-    if (list.length && !list.some((c) => c.id === dcChannel())) setDcChannel(list[0].id);
   });
 
   function keyLabel(key: string) {
