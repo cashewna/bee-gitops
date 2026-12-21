@@ -159,6 +159,9 @@ export default function Home() {
   const [subQuery, setSubQuery] = createSignal('');
   const [ksView, setKsView] = createSignal('lines');
   const [dcChannel, setDcChannel] = createSignal<string | null>(null);
+  const [dcTail, setDcTail] = createSignal(true);
+  const [dcTailLimit, setDcTailLimit] = createSignal(200);
+  let dcScrollEl: HTMLDivElement | undefined;
 
   let loadToken = 0;
 
@@ -215,7 +218,10 @@ export default function Home() {
           if (!r.ok) throw new Error(j.error || r.statusText);
           if (token === loadToken) {
             setData(j);
-            if (j.kind === 'discordzip') setDcChannel(latestChannelId(j));
+            if (j.kind === 'discordzip') {
+              setDcTailLimit(200);
+              setDcChannel(latestChannelId(j));
+            }
           }
         })
         .catch((e: any) => {
@@ -309,6 +315,36 @@ export default function Home() {
     if (!ch) return d.messages ?? [];
     return (d.messages ?? []).filter((m) => m.channel_id === ch);
   });
+
+  const dcVisibleMessages = createMemo(() => {
+    const all = dcMessages();
+    if (!dcTail()) return all;
+    const lim = dcTailLimit();
+    return all.length > lim ? all.slice(all.length - lim) : all;
+  });
+
+  function scrollDcBottom(attempt = 0) {
+    const el = dcScrollEl;
+    if (!el) {
+      if (attempt < 5) setTimeout(() => scrollDcBottom(attempt + 1), 50);
+      return;
+    }
+    el.scrollTop = el.scrollHeight;
+  }
+
+  createEffect(
+    () => `${dcChannel() ?? ''}|${dcTail() ? 'tail' : 'full'}|${dcMessages().length}`,
+    () => {
+      if (dcTail()) {
+        setTimeout(() => scrollDcBottom(), 0);
+      }
+    },
+  );
+
+  function selectConversation(id: string) {
+    setDcChannel(id);
+    setDcTailLimit(200);
+  }
 
   function keyLabel(key: string) {
     if (key === '[ENTER]\n' || key === '[ENTER]') return '⏎';
@@ -579,7 +615,7 @@ export default function Home() {
                                                 'flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-accent/60',
                                                 dcChannel() === c.id && 'bg-accent text-accent-foreground',
                                               )}
-                                              onClick={() => setDcChannel(c.id)}
+                                              onClick={() => selectConversation(c.id)}
                                             >
                                               <Avatar label={c.name} size="size-8 text-xs" />
                                               <div class="min-w-0 flex-1">
@@ -609,17 +645,45 @@ export default function Home() {
                                       </div>
                                       <div class="mt-0.5 text-xs text-muted-foreground">
                                         {dcMessages().length} messages
+                                        <Show when={dcTail() && dcMessages().length > dcVisibleMessages().length}>
+                                          {' · '}showing last {dcVisibleMessages().length}
+                                        </Show>
                                         <Show when={selectedConversation()}>
                                           {' · '}
                                           {fmtFullTime(dcMessages()[0]?.timestamp ?? '')} → {fmtFullTime(dcMessages()[dcMessages().length - 1]?.timestamp ?? '')}
                                         </Show>
                                       </div>
                                     </div>
+                                    <div class="flex shrink-0 items-center gap-1">
+                                      <Button
+                                        size="xs"
+                                        variant={dcTail() ? 'default' : 'ghost'}
+                                        title="Append-only tail: follow the latest messages at the bottom"
+                                        onClick={() => setDcTail(true)}
+                                      >
+                                        Append
+                                      </Button>
+                                      <Button
+                                        size="xs"
+                                        variant={!dcTail() ? 'default' : 'ghost'}
+                                        title="Show the whole conversation from the beginning"
+                                        onClick={() => setDcTail(false)}
+                                      >
+                                        Full
+                                      </Button>
+                                    </div>
                                   </div>
-                                  <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-6">
+                                  <div ref={(el) => { dcScrollEl = el; }} class="min-h-0 flex-1 overflow-y-auto px-5 pb-6">
                                     <Show when={dcMessages().length > 0} fallback={<div class="py-12 text-center text-sm text-muted-foreground">No Discord messages found in this conversation.</div>}>
+                                      <Show when={dcTail() && dcMessages().length > dcVisibleMessages().length}>
+                                        <div class="flex justify-center pt-2">
+                                          <Button size="xs" variant="ghost" onClick={() => setDcTailLimit(dcTailLimit() + 200)}>
+                                            Load {Math.min(200, dcMessages().length - dcVisibleMessages().length)} older
+                                          </Button>
+                                        </div>
+                                      </Show>
                                       <div class="space-y-1 pt-2">
-                                        <For each={dcMessages()}>
+                                        <For each={dcVisibleMessages()}>
                                           {(m: Msg) => (
                                             <div class="flex gap-3 rounded-lg px-2 py-2 hover:bg-accent/40">
                                               <Avatar label={m.author} src={m.avatar_url} />
