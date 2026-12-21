@@ -38,6 +38,14 @@ type Msg = {
   edited: boolean;
 };
 type DcData = { kind: string; messages: Msg[]; channels: Record<string, number>; channel_names?: Record<string, string>; message_count: number };
+type Conversation = {
+  id: string;
+  name: string;
+  count: number;
+  lastMs: number;
+  preview: string;
+  author: string;
+};
 type GenData = { kind: string; binary: boolean; truncated: boolean; content: string | null; size: number };
 
 const ENDPOINT_LABEL: Record<string, string> = {
@@ -137,6 +145,7 @@ export default function Home() {
   const [error, setError] = createSignal<string | null>(null);
   const [subQuery, setSubQuery] = createSignal('');
   const [ksView, setKsView] = createSignal('lines');
+  const [dcChannel, setDcChannel] = createSignal<string | null>(null);
 
   let loadToken = 0;
 
@@ -175,6 +184,7 @@ export default function Home() {
       setData(null);
       setError(null);
       setSubQuery('');
+      setDcChannel(null);
       if (!name) return;
       const token = ++loadToken;
       setLoadingFile(true);
@@ -241,6 +251,54 @@ export default function Home() {
     if (!d?.entries) return [];
     if (!q) return d.entries;
     return d.entries.filter((e) => e.key.toLowerCase().includes(q) || e.hwnd.includes(q));
+  });
+
+  const conversations = createMemo<Conversation[]>(() => {
+    const d = data() as DcData | null;
+    if (!d || d.kind !== 'discordzip' || !d.channels) return [];
+    const names = d.channel_names ?? {};
+    const latest: Record<string, Msg> = {};
+    for (const m of d.messages ?? []) {
+      const prev = latest[m.channel_id];
+      if (!prev || (Date.parse(m.timestamp) || 0) >= (Date.parse(prev.timestamp) || 0)) latest[m.channel_id] = m;
+    }
+    const out: Conversation[] = Object.keys(d.channels).map((id) => {
+      const lm = latest[id];
+      const attachment = lm?.attachments?.[0]?.filename;
+      const embedTitle = lm?.embeds?.[0]?.title;
+      const rawPreview = lm
+        ? lm.content || (attachment ? `📎 ${attachment}` : embedTitle ? embedTitle : '')
+        : '';
+      return {
+        id,
+        name: names[id] || id,
+        count: d.channels[id] || 0,
+        lastMs: lm ? Date.parse(lm.timestamp) || 0 : 0,
+        preview: rawPreview.replace(/\s+/g, ' ').slice(0, 90),
+        author: lm?.author ?? '',
+      };
+    });
+    out.sort((a, b) => b.lastMs - a.lastMs);
+    return out;
+  });
+
+  const selectedConversation = createMemo(
+    () => conversations().find((c) => c.id === dcChannel()) ?? null,
+  );
+
+  const dcMessages = createMemo(() => {
+    const d = data() as DcData | null;
+    if (!d || d.kind !== 'discordzip') return [] as Msg[];
+    const ch = dcChannel();
+    if (!ch) return d.messages ?? [];
+    return (d.messages ?? []).filter((m) => m.channel_id === ch);
+  });
+
+  createEffect(() => {
+    const d = data() as DcData | null;
+    if (!d || d.kind !== 'discordzip') return;
+    const list = conversations();
+    if (list.length && !list.some((c) => c.id === dcChannel())) setDcChannel(list[0].id);
   });
 
   function keyLabel(key: string) {
@@ -496,38 +554,79 @@ export default function Home() {
                             </Show>
 
                             <Show when={d().kind === 'discordzip'}>
-                              <div class="flex h-full min-h-0 flex-col">
-                                <div class="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-xs text-muted-foreground">
-                                  <span>
-                                    {d().message_count} messages · {Object.keys(d().channels).length} channel(s)
-                                  </span>
-                                  <span class="truncate" title={Object.keys(d().channels).join(', ')}>
-                                    {Object.values(d().channel_names ?? {}).join(', ') || Object.keys(d().channels)[0] || '—'}
-                                  </span>
-                                </div>
-                                <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-6">
-                                  <Show when={d().messages.length > 0} fallback={<div class="py-12 text-center text-sm text-muted-foreground">No Discord messages found in this snapshot.</div>}>
-                                    <div class="space-y-1">
-                                      <For each={d().messages}>
-                                        {(m: Msg) => (
-                                          <div class="flex gap-3 rounded-lg px-2 py-2 hover:bg-accent/40">
-                                            <Avatar label={m.author} src={m.avatar_url} />
-                                            <div class="min-w-0 flex-1">
-                                              <div class="flex flex-wrap items-baseline gap-2">
-                                                <span class="text-sm font-medium">{m.author}</span>
-                                                <Show when={m.username && m.username !== m.author.toLowerCase().replace(/\s+/g, '')}>
-                                                  <span class="text-[11px] text-muted-foreground">@{m.username}</span>
-                                                </Show>
-                                                <span class="text-[11px] text-muted-foreground" title={m.timestamp}>
-                                                  {fmtTime(m.timestamp)}
-                                                </span>
-                                                <Show when={m.edited}>
-                                                  <span class="text-[10px] text-muted-foreground">(edited)</span>
-                                                </Show>
-                                                <Show when={Object.keys(d().channels).length > 1 && m.channel_name}>
-                                                  <span class="text-[10px] text-muted-foreground">DM · {m.channel_name}</span>
-                                                </Show>
+                              <div class="grid h-full min-h-0 grid-cols-[260px_1fr] max-md:grid-cols-1 max-md:grid-rows-[220px_1fr]">
+                                <aside class="flex min-h-0 flex-col border-r border-border max-md:border-b max-md:border-r-0">
+                                  <div class="shrink-0 border-b border-border px-3 py-2 text-xs text-muted-foreground">
+                                    {d().message_count} messages · {conversations().length} conversations
+                                  </div>
+                                  <div class="min-h-0 flex-1 overflow-y-auto p-1.5">
+                                    <Show when={conversations().length > 0} fallback={<div class="p-4 text-center text-xs text-muted-foreground">No conversations.</div>}>
+                                      <div class="space-y-0.5">
+                                        <For each={conversations()}>
+                                          {(c) => (
+                                            <button
+                                              type="button"
+                                              class={cn(
+                                                'flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-accent/60',
+                                                dcChannel() === c.id && 'bg-accent text-accent-foreground',
+                                              )}
+                                              onClick={() => setDcChannel(c.id)}
+                                            >
+                                              <Avatar label={c.name} size="size-8 text-xs" />
+                                              <div class="min-w-0 flex-1">
+                                                <div class="flex items-baseline justify-between gap-2">
+                                                  <span class="truncate text-xs font-medium">{c.name}</span>
+                                                  <span class="shrink-0 text-[10px] text-muted-foreground">{fmtTime(c.lastMs || '')}</span>
+                                                </div>
+                                                <div class="flex items-baseline justify-between gap-2">
+                                                  <span class="truncate text-[11px] text-muted-foreground">
+                                                    {c.author ? `${c.author}: ` : ''}{c.preview || 'No messages yet'}
+                                                  </span>
+                                                  <span class="shrink-0 text-[10px] text-muted-foreground">{c.count}</span>
+                                                </div>
                                               </div>
+                                            </button>
+                                          )}
+                                        </For>
+                                      </div>
+                                    </Show>
+                                  </div>
+                                </aside>
+                                <section class="flex min-h-0 min-w-0 flex-col">
+                                  <div class="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3">
+                                    <div class="min-w-0">
+                                      <div class="truncate text-sm font-semibold">
+                                        {selectedConversation()?.name ?? 'Select a conversation'}
+                                      </div>
+                                      <div class="mt-0.5 text-xs text-muted-foreground">
+                                        {dcMessages().length} messages
+                                        <Show when={selectedConversation()}>
+                                          {' · '}
+                                          {fmtFullTime(dcMessages()[0]?.timestamp ?? '')} → {fmtFullTime(dcMessages()[dcMessages().length - 1]?.timestamp ?? '')}
+                                        </Show>
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-6">
+                                    <Show when={dcMessages().length > 0} fallback={<div class="py-12 text-center text-sm text-muted-foreground">No Discord messages found in this conversation.</div>}>
+                                      <div class="space-y-1 pt-2">
+                                        <For each={dcMessages()}>
+                                          {(m: Msg) => (
+                                            <div class="flex gap-3 rounded-lg px-2 py-2 hover:bg-accent/40">
+                                              <Avatar label={m.author} src={m.avatar_url} />
+                                              <div class="min-w-0 flex-1">
+                                                <div class="flex flex-wrap items-baseline gap-2">
+                                                  <span class="text-sm font-medium">{m.author}</span>
+                                                  <Show when={m.username && m.username !== m.author.toLowerCase().replace(/\s+/g, '')}>
+                                                    <span class="text-[11px] text-muted-foreground">@{m.username}</span>
+                                                  </Show>
+                                                  <span class="text-[11px] text-muted-foreground" title={m.timestamp}>
+                                                    {fmtTime(m.timestamp)}
+                                                  </span>
+                                                  <Show when={m.edited}>
+                                                    <span class="text-[10px] text-muted-foreground">(edited)</span>
+                                                  </Show>
+                                                </div>
                                               <Show when={m.content}>
                                                 <div class="mt-0.5 whitespace-pre-wrap break-words text-sm leading-relaxed">{m.content}</div>
                                               </Show>
@@ -570,7 +669,8 @@ export default function Home() {
                                       </For>
                                     </div>
                                   </Show>
-                                </div>
+                                  </div>
+                                </section>
                               </div>
                             </Show>
 
