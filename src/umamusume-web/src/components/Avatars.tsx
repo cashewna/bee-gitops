@@ -2,9 +2,14 @@ import { Show } from 'solid-js';
 import { hueOf } from '~/lib/archive';
 import { cn } from '~/lib/utils';
 
-export function Avatar(props: { label: string; src?: string | null; size?: string }) {
+export function Avatar(props: {
+  label: string;
+  src?: string | null;
+  size?: string;
+  initials?: string;
+}) {
   const h = () => hueOf(props.label || '?');
-  const initials = () => (props.label || '?').trim().slice(0, 2);
+  const initials = () => props.initials ?? (props.label || '?').trim().slice(0, 2);
   return (
     <div
       class={cn(
@@ -23,16 +28,33 @@ export function Avatar(props: { label: string; src?: string | null; size?: strin
   );
 }
 
-export function GroupAvatar(props: { participants: string[]; size?: string }) {
+function redactedInitials(label: string, fallback: string): string {
+  const match = label.match(/(\d+)$/);
+  return match ? `U${match[1]}` : fallback;
+}
+
+export function GroupAvatar(props: {
+  participants: string[];
+  size?: string;
+  redacted?: boolean;
+}) {
   const first = () => props.participants[0] || 'G';
   const second = () => props.participants[1] || 'C';
   return (
     <div class={cn('relative shrink-0 select-none', props.size ?? 'size-9')} aria-hidden="true">
       <div class="absolute top-0 right-0 size-[68%] overflow-hidden rounded-full ring-2 ring-background">
-        <Avatar label={second()} size="size-full text-[9px]" />
+        <Avatar
+          label={second()}
+          size="size-full text-[9px]"
+          initials={props.redacted ? redactedInitials(second(), 'U2') : undefined}
+        />
       </div>
       <div class="absolute bottom-0 left-0 size-[68%] overflow-hidden rounded-full ring-2 ring-background">
-        <Avatar label={first()} size="size-full text-[9px]" />
+        <Avatar
+          label={first()}
+          size="size-full text-[9px]"
+          initials={props.redacted ? redactedInitials(first(), 'U1') : undefined}
+        />
       </div>
     </div>
   );
@@ -143,6 +165,44 @@ export function RefreshIcon(props: { class?: string }) {
       <path d="M21 3v5h-5" />
       <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
       <path d="M8 16H3v5" />
+    </svg>
+  );
+}
+
+export function EyeIcon(props: { class?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      class={cn('size-3.5 shrink-0', props.class)}
+    >
+      <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+export function EyeOffIcon(props: { class?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      class={cn('size-3.5 shrink-0', props.class)}
+    >
+      <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+      <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+      <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+      <path d="m2 2 20 20" />
     </svg>
   );
 }

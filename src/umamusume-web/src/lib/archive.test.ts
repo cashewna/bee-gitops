@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDiscordIndex,
+  buildRedactionMap,
   parseParticipants,
   shouldGroupMessage,
   type DcData,
@@ -227,5 +228,98 @@ describe('shouldGroupMessage', () => {
     const prev = indexed({ id: '1', tsMs: base, authorKey: 'u1' });
     const curr = indexed({ id: '2', tsMs: base + 30_000, authorKey: 'u2' });
     expect(shouldGroupMessage(prev, curr)).toBe(false);
+  });
+});
+
+describe('buildRedactionMap', () => {
+  it('maps authors and conversations to stable pseudonyms without leaking real names', () => {
+    const data: DcData = {
+      kind: 'discordzip',
+      message_count: 4,
+      channels: {
+        dm_1: 1,
+        grp_1: 2,
+        dm_2: 1,
+      },
+      channel_names: {
+        dm_1: 'Alice',
+        grp_1: 'Alice, Bob, Carol',
+        dm_2: 'Bob',
+      },
+      messages: [
+        makeMsg({
+          id: 'm1',
+          channel_id: 'dm_1',
+          author: 'Alice',
+          username: 'alice_real',
+          author_id: 'u1',
+          timestamp: '2026-01-03T12:00:00Z',
+          content: 'hi',
+        }),
+        makeMsg({
+          id: 'm2',
+          channel_id: 'grp_1',
+          author: 'Alice',
+          username: 'alice_real',
+          author_id: 'u1',
+          timestamp: '2026-01-02T10:00:00Z',
+          content: 'yo',
+        }),
+        makeMsg({
+          id: 'm3',
+          channel_id: 'grp_1',
+          author: 'Bob',
+          username: 'bob_real',
+          author_id: 'u2',
+          timestamp: '2026-01-02T10:05:00Z',
+          content: 'sup',
+        }),
+        makeMsg({
+          id: 'm4',
+          channel_id: 'dm_2',
+          author: 'Bob',
+          username: 'bob_real',
+          author_id: 'u2',
+          timestamp: '2026-01-01T09:00:00Z',
+          content: 'bye',
+        }),
+      ],
+    };
+
+    const idx = buildDiscordIndex(data);
+    const redaction = buildRedactionMap(idx);
+
+    const dm1 = redaction.conversation('dm_1');
+    const grp1 = redaction.conversation('grp_1');
+    const dm2 = redaction.conversation('dm_2');
+
+    expect(dm1?.name).toBe('DM 1');
+    expect(grp1?.name).toBe('Group 1');
+    expect(dm2?.name).toBe('DM 2');
+
+    const aliceLabel = redaction.authorLabel('u1');
+    const bobLabel = redaction.authorLabel('u2');
+    expect(aliceLabel).toBe('User 1');
+    expect(bobLabel).toBe('User 2');
+    expect(redaction.authorInitials('u1')).toBe('U1');
+    expect(redaction.authorInitials('u2')).toBe('U2');
+
+    // Consistent across conversations and previews
+    expect(dm1?.author).toBe(aliceLabel);
+    expect(grp1?.author).toBe(bobLabel);
+    expect(dm2?.author).toBe(bobLabel);
+    expect(grp1?.participants).toHaveLength(3);
+    expect(grp1?.participants[0]).toBe(aliceLabel);
+    expect(grp1?.participants[1]).toBe(bobLabel);
+    expect(grp1?.participants[2]).toBe('User 3');
+
+    // No real names or usernames leak anywhere in redacted output
+    const serialized = JSON.stringify([dm1, grp1, dm2, aliceLabel, bobLabel]);
+    expect(serialized).not.toMatch(/alice|bob|carol/i);
+
+    // Unknown keys fall back safely
+    expect(redaction.authorLabel('missing')).toBe('User');
+    expect(redaction.authorInitials('missing')).toBe('U');
+    expect(redaction.conversation('missing')).toBeUndefined();
   });
 });

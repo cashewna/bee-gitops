@@ -87,6 +87,18 @@ export type DiscordIndex = {
   latestChannelId: string | null;
 };
 
+export type RedactedConversation = {
+  name: string;
+  participants: string[];
+  author: string;
+};
+
+export type RedactionMap = {
+  authorLabel: (authorKey: string) => string;
+  authorInitials: (authorKey: string) => string;
+  conversation: (channelId: string) => RedactedConversation | undefined;
+};
+
 export const ENDPOINT_LABEL: Record<string, string> = {
   keystrokes: 'Keystrokes',
   browserhist: 'Browser history',
@@ -287,4 +299,72 @@ export function shouldGroupMessage(prev: IndexedMsg | undefined, curr: IndexedMs
   if (prev.authorKey !== curr.authorKey) return false;
   const delta = curr.tsMs - prev.tsMs;
   return delta >= 0 && delta <= GROUP_WINDOW_MS;
+}
+
+export function buildRedactionMap(index: DiscordIndex): RedactionMap {
+  const userNumbers = new Map<string, number>();
+  const nameToKey = new Map<string, string>();
+  let nextUser = 1;
+
+  for (const msgs of index.byChannel.values()) {
+    for (const m of msgs) {
+      if (!m.authorKey) continue;
+      const authorNorm = m.author.trim().toLowerCase();
+      if (authorNorm && !nameToKey.has(authorNorm)) {
+        nameToKey.set(authorNorm, m.authorKey);
+      }
+      const usernameNorm = m.username.trim().toLowerCase();
+      if (usernameNorm && !nameToKey.has(usernameNorm)) {
+        nameToKey.set(usernameNorm, m.authorKey);
+      }
+    }
+  }
+
+  function assignKey(key: string): number {
+    const existing = userNumbers.get(key);
+    if (existing !== undefined) return existing;
+    const assigned = nextUser++;
+    userNumbers.set(key, assigned);
+    return assigned;
+  }
+
+  function assignName(name: string): number {
+    const norm = name.trim().toLowerCase();
+    const mapped = nameToKey.get(norm) ?? `name:${norm}`;
+    return assignKey(mapped);
+  }
+
+  const conversations = new Map<string, RedactedConversation>();
+  let nextDm = 1;
+  let nextGroup = 1;
+
+  for (const c of index.conversations) {
+    const name = c.isGroup ? `Group ${nextGroup++}` : `DM ${nextDm++}`;
+    const participants = c.participants
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => `User ${assignName(p)}`);
+    const author = c.author.trim() ? `User ${assignName(c.author)}` : '';
+    conversations.set(c.id, { name, participants, author });
+  }
+
+  for (const msgs of index.byChannel.values()) {
+    for (const m of msgs) {
+      if (m.authorKey) assignKey(m.authorKey);
+    }
+  }
+
+  return {
+    authorLabel(authorKey: string): string {
+      const n = userNumbers.get(authorKey);
+      return n !== undefined ? `User ${n}` : 'User';
+    },
+    authorInitials(authorKey: string): string {
+      const n = userNumbers.get(authorKey);
+      return n !== undefined ? `U${n}` : 'U';
+    },
+    conversation(channelId: string): RedactedConversation | undefined {
+      return conversations.get(channelId);
+    },
+  };
 }

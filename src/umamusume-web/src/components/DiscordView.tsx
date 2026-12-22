@@ -3,6 +3,8 @@ import {
   Avatar,
   ChevronLeftIcon,
   DownloadIcon,
+  EyeIcon,
+  EyeOffIcon,
   GroupAvatar,
   PaperclipIcon,
   UsersIcon,
@@ -13,6 +15,7 @@ import { Input } from '~/components/ui/input';
 import {
   PAGE_SIZE,
   buildDiscordIndex,
+  buildRedactionMap,
   fmtDay,
   fmtFullTime,
   fmtShortTime,
@@ -36,13 +39,20 @@ type DiscordViewProps = {
   downloadHref: string;
 };
 
+function dmInitials(name: string): string {
+  const match = name.match(/(\d+)$/);
+  return match ? `D${match[1]}` : 'DM';
+}
+
 export function DiscordView(props: DiscordViewProps) {
   const index = createMemo(() => buildDiscordIndex(props.data));
+  const redaction = createMemo(() => buildRedactionMap(index()));
   const [selectedChannel, setSelectedChannel] = createSignal<string | null>(null);
   const [convQuery, setConvQuery] = createSignal('');
   const [tailMode, setTailMode] = createSignal(true);
   const [tailLimit, setTailLimit] = createSignal(PAGE_SIZE);
   const [fullLimit, setFullLimit] = createSignal(PAGE_SIZE);
+  const [hideNames, setHideNames] = createSignal(false);
 
   let scrollEl: HTMLDivElement | undefined;
 
@@ -189,19 +199,49 @@ export function DiscordView(props: DiscordViewProps) {
                 </div>
               </div>
             </div>
-            <a
-              href={props.downloadHref}
-              aria-label="Download archive"
-              title="Download archive"
-              class="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <DownloadIcon class="size-4" />
-            </a>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <Button
+                variant={hideNames() ? 'secondary' : 'ghost'}
+                size="icon"
+                class="min-h-10 min-w-10 shrink-0"
+                aria-label={hideNames() ? 'Show names' : 'Hide names'}
+                aria-pressed={hideNames() ? 'true' : 'false'}
+                title={hideNames() ? 'Show names and usernames' : 'Hide names and usernames'}
+                onClick={() => setHideNames((v) => !v)}
+              >
+                <Show when={hideNames()} fallback={<EyeIcon class="size-4" />}>
+                  <EyeOffIcon class="size-4" />
+                </Show>
+              </Button>
+              <a
+                href={props.downloadHref}
+                aria-label="Download archive"
+                title="Download archive"
+                class="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <DownloadIcon class="size-4" />
+              </a>
+            </div>
           </div>
 
-          <div class="hidden items-center justify-between text-xs text-muted-foreground md:flex">
-            <span>{props.data.message_count.toLocaleString()} messages</span>
-            <span>{index().conversations.length} conversations</span>
+          <div class="hidden items-center justify-between gap-2 text-xs text-muted-foreground md:flex">
+            <span class="truncate">
+              {props.data.message_count.toLocaleString()} msgs, {index().conversations.length} chats
+            </span>
+            <Button
+              size="sm"
+              variant={hideNames() ? 'secondary' : 'ghost'}
+              class="h-6 shrink-0 gap-1 px-2 text-[11px]"
+              aria-label={hideNames() ? 'Show names' : 'Hide names'}
+              aria-pressed={hideNames() ? 'true' : 'false'}
+              title={hideNames() ? 'Show names and usernames' : 'Hide names and usernames'}
+              onClick={() => setHideNames((v) => !v)}
+            >
+              <Show when={hideNames()} fallback={<EyeIcon class="size-3" />}>
+                <EyeOffIcon class="size-3" />
+              </Show>
+              <span>{hideNames() ? 'Show names' : 'Hide names'}</span>
+            </Button>
           </div>
 
           <Input
@@ -227,7 +267,14 @@ export function DiscordView(props: DiscordViewProps) {
               <For each={filteredConversations()}>
                 {(c) => {
                   const isActive = () => selectedChannel() === c.id;
-                  const participantSummary = () => c.participants.join(', ');
+                  const redacted = () => redaction().conversation(c.id);
+                  const displayName = () =>
+                    hideNames() ? (redacted()?.name ?? (c.isGroup ? 'Group' : 'DM')) : c.name;
+                  const displayParticipants = () =>
+                    hideNames() ? (redacted()?.participants ?? []) : c.participants;
+                  const displayAuthor = () =>
+                    hideNames() ? (redacted()?.author ?? '') : c.author;
+                  const participantSummary = () => displayParticipants().join(', ');
                   return (
                     <li>
                       <button
@@ -241,14 +288,25 @@ export function DiscordView(props: DiscordViewProps) {
                       >
                         <Show
                           when={c.isGroup}
-                          fallback={<Avatar label={c.name} src={c.avatarUrl} size="size-9 text-xs" />}
+                          fallback={
+                            <Avatar
+                              label={displayName()}
+                              src={hideNames() ? null : c.avatarUrl}
+                              initials={hideNames() ? dmInitials(displayName()) : undefined}
+                              size="size-9 text-xs"
+                            />
+                          }
                         >
-                          <GroupAvatar participants={c.participants} size="size-9" />
+                          <GroupAvatar
+                            participants={displayParticipants()}
+                            redacted={hideNames()}
+                            size="size-9"
+                          />
                         </Show>
                         <div class="min-w-0 flex-1">
                           <div class="flex items-baseline justify-between gap-2">
-                            <span class="truncate text-xs font-semibold" title={c.name}>
-                              {c.name}
+                            <span class="truncate text-xs font-semibold" title={displayName()}>
+                              {displayName()}
                             </span>
                             <span class="shrink-0 text-[10px] text-muted-foreground">
                               {c.lastMs ? fmtShortTime(c.lastMs) : ''}
@@ -261,14 +319,14 @@ export function DiscordView(props: DiscordViewProps) {
                             >
                               <span class="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1 py-0.5 font-medium text-foreground/80">
                                 <UsersIcon class="size-2.5" />
-                                {c.participants.length}
+                                {displayParticipants().length}
                               </span>
                               <span class="truncate">{participantSummary()}</span>
                             </div>
                           </Show>
                           <div class="mt-0.5 flex items-baseline justify-between gap-2">
                             <span class="truncate text-[11px] text-muted-foreground">
-                              {c.author ? `${c.author}: ` : ''}
+                              {displayAuthor() ? `${displayAuthor()}: ` : ''}
                               {c.preview || 'No messages yet'}
                             </span>
                             <span class="shrink-0 rounded bg-muted/70 px-1 text-[10px] tabular-nums text-muted-foreground">
@@ -306,25 +364,58 @@ export function DiscordView(props: DiscordViewProps) {
             </Button>
 
             <Show when={selectedConversation()}>
-              {(c) => (
-                <div class="hidden shrink-0 sm:block">
-                  <Show
-                    when={c().isGroup}
-                    fallback={<Avatar label={c().name} src={c().avatarUrl} size="size-8 text-xs" />}
-                  >
-                    <GroupAvatar participants={c().participants} size="size-8" />
-                  </Show>
-                </div>
-              )}
+              {(c) => {
+                const displayName = () =>
+                  hideNames()
+                    ? (redaction().conversation(c().id)?.name ?? (c().isGroup ? 'Group' : 'DM'))
+                    : c().name;
+                const displayParticipants = () =>
+                  hideNames()
+                    ? (redaction().conversation(c().id)?.participants ?? [])
+                    : c().participants;
+                return (
+                  <div class="hidden shrink-0 sm:block">
+                    <Show
+                      when={c().isGroup}
+                      fallback={
+                        <Avatar
+                          label={displayName()}
+                          src={hideNames() ? null : c().avatarUrl}
+                          initials={hideNames() ? dmInitials(displayName()) : undefined}
+                          size="size-8 text-xs"
+                        />
+                      }
+                    >
+                      <GroupAvatar
+                        participants={displayParticipants()}
+                        redacted={hideNames()}
+                        size="size-8"
+                      />
+                    </Show>
+                  </div>
+                );
+              }}
             </Show>
 
             <div class="min-w-0 flex-1">
               <div class="flex min-w-0 items-center gap-2">
                 <h3
                   class="truncate text-sm font-semibold"
-                  title={selectedConversation()?.name ?? undefined}
+                  title={
+                    selectedConversation()
+                      ? hideNames()
+                        ? (redaction().conversation(selectedConversation()!.id)?.name ??
+                          (selectedConversation()!.isGroup ? 'Group' : 'DM'))
+                        : selectedConversation()!.name
+                      : undefined
+                  }
                 >
-                  {selectedConversation()?.name ?? 'Select a conversation'}
+                  {selectedConversation()
+                    ? hideNames()
+                      ? (redaction().conversation(selectedConversation()!.id)?.name ??
+                        (selectedConversation()!.isGroup ? 'Group' : 'DM'))
+                      : selectedConversation()!.name
+                    : 'Select a conversation'}
                 </h3>
                 <Show when={selectedConversation()?.isGroup}>
                   <Badge variant="secondary" class="shrink-0 gap-1">
@@ -336,10 +427,20 @@ export function DiscordView(props: DiscordViewProps) {
               <Show when={selectedConversation()?.isGroup}>
                 <div
                   class="mt-0.5 truncate text-xs text-muted-foreground"
-                  title={selectedConversation()!.participants.join(', ')}
+                  title={(hideNames()
+                    ? (redaction().conversation(selectedConversation()!.id)?.participants ?? [])
+                    : selectedConversation()!.participants
+                  ).join(', ')}
                 >
-                  {selectedConversation()!.participants.length} participants:{' '}
-                  {selectedConversation()!.participants.join(', ')}
+                  {(hideNames()
+                    ? (redaction().conversation(selectedConversation()!.id)?.participants ?? [])
+                    : selectedConversation()!.participants
+                  ).length}{' '}
+                  participants:{' '}
+                  {(hideNames()
+                    ? (redaction().conversation(selectedConversation()!.id)?.participants ?? [])
+                    : selectedConversation()!.participants
+                  ).join(', ')}
                 </div>
               </Show>
               <div class="mt-0.5 truncate text-[11px] text-muted-foreground">
@@ -359,7 +460,21 @@ export function DiscordView(props: DiscordViewProps) {
             </div>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1" role="group" aria-label="View mode">
+          <div class="flex shrink-0 items-center gap-1" role="group" aria-label="View controls">
+            <Button
+              size="sm"
+              variant={hideNames() ? 'secondary' : 'ghost'}
+              class="min-h-9 gap-1 px-2 md:min-h-7 md:h-7 md:px-2 md:text-xs"
+              aria-label={hideNames() ? 'Show names' : 'Hide names'}
+              aria-pressed={hideNames() ? 'true' : 'false'}
+              title={hideNames() ? 'Show real names and usernames' : 'Hide names and usernames'}
+              onClick={() => setHideNames((v) => !v)}
+            >
+              <Show when={hideNames()} fallback={<EyeIcon class="size-3.5" />}>
+                <EyeOffIcon class="size-3.5" />
+              </Show>
+              <span class="hidden sm:inline">{hideNames() ? 'Show names' : 'Hide names'}</span>
+            </Button>
             <Button
               size="sm"
               variant={tailMode() ? 'default' : 'ghost'}
@@ -422,7 +537,10 @@ export function DiscordView(props: DiscordViewProps) {
                       return !p || p.dayKey !== m.dayKey;
                     };
                     const grouped = () => !isNewDay() && shouldGroupMessage(prev(), m);
+                    const authorDisplay = () =>
+                      hideNames() ? redaction().authorLabel(m.authorKey) : m.author;
                     const showUsername = () =>
+                      !hideNames() &&
                       Boolean(
                         m.username && m.username !== m.author.toLowerCase().replace(/\s+/g, ''),
                       );
@@ -458,13 +576,20 @@ export function DiscordView(props: DiscordViewProps) {
                               </div>
                             }
                           >
-                            <Avatar label={m.author} src={m.avatar_url} size="size-9 text-xs" />
+                            <Avatar
+                              label={authorDisplay()}
+                              src={hideNames() ? null : m.avatar_url}
+                              initials={
+                                hideNames() ? redaction().authorInitials(m.authorKey) : undefined
+                              }
+                              size="size-9 text-xs"
+                            />
                           </Show>
 
                           <div class="min-w-0 flex-1">
                             <Show when={!grouped()}>
                               <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                                <span class="text-sm font-semibold">{m.author}</span>
+                                <span class="text-sm font-semibold">{authorDisplay()}</span>
                                 <Show when={showUsername()}>
                                   <span class="text-[11px] text-muted-foreground">
                                     @{m.username}
