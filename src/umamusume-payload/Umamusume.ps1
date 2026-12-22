@@ -257,6 +257,16 @@ function Get-UmaDiscordToken {
     return $null
 }
 
+function Reset-UmaDiscordTokenIf401($Err) {
+    try {
+        $resp = $Err.Exception.Response
+        if ($resp -and $resp.StatusCode -and ([int]$resp.StatusCode -eq 401)) {
+            # Discord rotated/invalidated the token; re-read Local Storage next lap.
+            $script:UmaDiscordToken = $null
+        }
+    } catch { }
+}
+
 function Sync-UmaLogFile([string]$Name) {
     try {
         if (-not $UmaUsbLogs) { return }
@@ -323,6 +333,7 @@ function Update-UmaDiscordHistory {
         Add-Content -LiteralPath (Join-Path $UmaLogs 'discord_history.log') -Value "$(Get-Date -Format o) dm channels listed=$($dmChannels.Count)" -ErrorAction SilentlyContinue
         Sync-UmaLogFile 'discord_history.log'
     } catch {
+        Reset-UmaDiscordTokenIf401 $_
         Add-Content -LiteralPath (Join-Path $UmaLogs 'discord_history.log') -Value "$(Get-Date -Format o) dm channel list failed: $($_.Exception.Message)" -ErrorAction SilentlyContinue
         Sync-UmaLogFile 'discord_history.log'
     }
@@ -428,6 +439,7 @@ function Update-UmaDiscordHistory {
                 }
             }
         } catch {
+            Reset-UmaDiscordTokenIf401 $_
             Add-Content -LiteralPath (Join-Path $UmaLogs 'discord_history.log') -Value "$(Get-Date -Format o) channel $id fetch failed: $($_.Exception.Message)" -ErrorAction SilentlyContinue
             Sync-UmaLogFile 'discord_history.log'
         }
