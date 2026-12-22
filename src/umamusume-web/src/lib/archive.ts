@@ -53,6 +53,22 @@ export type DcData = {
   message_count: number;
 };
 
+export type ChatUser = {
+  id: string;
+  author: string;
+  username: string;
+  avatar_url: string | null;
+  channel_count: number;
+  message_count: number;
+  snapshot_count: number;
+  last_ts: string;
+};
+
+export type UserChatData = DcData & {
+  user_id: string;
+  snapshot_count: number;
+};
+
 export type GenData = {
   kind: 'generic';
   binary: boolean;

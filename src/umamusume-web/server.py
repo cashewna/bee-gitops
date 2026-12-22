@@ -33,6 +33,8 @@ if not os.path.isfile(os.path.join(JS_DIR, "index.html")):
 
 _cache = {}
 _cache_lock = threading.Lock()
+_merged_cache = {"sig": None, "data": None}
+_merged_lock = threading.Lock()
 
 
 def cached(key, fn):
@@ -66,11 +68,12 @@ def safe_name(raw):
     return name
 
 
-def list_files():
+def list_files(out_dir=None):
+    base = out_dir or OUT
     files = []
     total = 0
     try:
-        entries = list(os.scandir(OUT))
+        entries = list(os.scandir(base))
     except FileNotFoundError:
         entries = []
     for entry in entries:
@@ -250,6 +253,7 @@ def parse_discord(path):
         return parse_generic(path)
     history_blobs = []
     channel_names = {}
+    owner = None
     with z:
         for info in z.infolist():
             if info.is_dir():
@@ -271,6 +275,18 @@ def parse_discord(path):
                     parsed_names = json.loads(z.read(info).decode("utf-8-sig"))
                     if isinstance(parsed_names, dict):
                         channel_names = {str(k): str(v) for k, v in parsed_names.items() if v}
+                except Exception:
+                    pass
+            elif base == "me.json":
+                try:
+                    parsed_me = json.loads(z.read(info).decode("utf-8-sig"))
+                    if isinstance(parsed_me, dict) and (parsed_me.get("id") or parsed_me.get("username") or parsed_me.get("author")):
+                        owner = {
+                            "id": str(parsed_me.get("id") or parsed_me.get("username") or parsed_me.get("author")),
+                            "author": str(parsed_me.get("author") or parsed_me.get("global_name") or parsed_me.get("username") or "unknown"),
+                            "username": str(parsed_me.get("username") or ""),
+                            "avatar_url": parsed_me.get("avatar_url") or None,
+                        }
                 except Exception:
                     pass
     for fn, data in list(files.items()):
@@ -320,7 +336,7 @@ def parse_discord(path):
         channels[msg["channel_id"]] = channels.get(msg["channel_id"], 0) + 1
         if msg["channel_id"] in channel_names:
             msg["channel_name"] = channel_names[msg["channel_id"]]
-    return {
+    result = {
         "kind": "discordzip",
         "messages": mslist,
         "channels": channels,
@@ -328,6 +344,183 @@ def parse_discord(path):
         "message_count": len(mslist),
         "cache_files": len(files),
     }
+    if owner is not None:
+        result["owner"] = owner
+    return result
+
+
+def _author_key(msg):
+    return str(msg.get("author_id") or msg.get("username") or msg.get("author") or "")
+
+
+def _infer_owner_key(snap):
+    owner = snap.get("owner")
+    if isinstance(owner, dict) and owner.get("id"):
+        return str(owner["id"])
+    msgs = snap.get("messages") or []
+    ch_names = snap.get("channel_names") or {}
+    channels_by_author = {}
+    counts_by_author = {}
+    names_match_peer = {}
+    for m in msgs:
+        ak = _author_key(m)
+        if not ak:
+            continue
+        cid = m.get("channel_id") or ""
+        channels_by_author.setdefault(ak, set()).add(cid)
+        counts_by_author[ak] = counts_by_author.get(ak, 0) + 1
+        cname = str(ch_names.get(cid) or "").strip().lower()
+        if cname and "," not in cname:
+            a_norm = str(m.get("author") or "").strip().lower()
+            u_norm = str(m.get("username") or "").strip().lower()
+            if a_norm == cname or u_norm == cname:
+                names_match_peer[ak] = names_match_peer.get(ak, 0) + 1
+    if not channels_by_author:
+        return None
+    candidates = []
+    for ak, chs in channels_by_author.items():
+        # Prefer authors across the most channels, then NOT matching 1:1 peer names, then most messages
+        peer_hits = names_match_peer.get(ak, 0)
+        candidates.append((len(chs), -peer_hits, counts_by_author.get(ak, 0), ak))
+    candidates.sort(reverse=True)
+    return candidates[0][3]
+
+
+def get_merged_chats(out_dir=None):
+    base = out_dir or OUT
+    files, _ = list_files(base)
+    dc_files = [f for f in files if f["endpoint"] == "discordzip"]
+    sig = (os.path.realpath(base), tuple((f["name"], f["mtime"], f["size"]) for f in dc_files))
+    with _merged_lock:
+        if _merged_cache["sig"] == sig and _merged_cache["data"] is not None:
+            return _merged_cache["data"]
+
+    snaps = []
+    for f in dc_files:
+        full = os.path.join(base, f["name"])
+        try:
+            res = cached(("dc", base, f["name"], f["mtime"], f["size"]), lambda p=full: parse_discord(p))
+        except Exception:
+            continue
+        if res.get("kind") != "discordzip" or not res.get("message_count"):
+            continue
+        snaps.append((f["mtime"], f["name"], res))
+
+    # Process oldest-first so newer snapshots win when merging channel_names
+    snaps.sort(key=lambda item: (item[0], item[1]))
+
+    known_owners = {}  # owner_id -> set of owned channel_ids
+    assigned = []      # list of (owner_id, snap)
+    deferred = []      # 1-channel snapshots without explicit owner
+
+    for _, _, snap in snaps:
+        has_owner = isinstance(snap.get("owner"), dict) and bool(snap["owner"].get("id"))
+        ch_count = len(snap.get("channels") or {})
+        if has_owner or ch_count >= 2:
+            oid = _infer_owner_key(snap)
+            if oid:
+                known_owners.setdefault(oid, set()).update((snap.get("channels") or {}).keys())
+                assigned.append((oid, snap))
+        else:
+            deferred.append(snap)
+
+    for snap in deferred:
+        snap_authors = {_author_key(m) for m in (snap.get("messages") or []) if _author_key(m)}
+        snap_channels = set((snap.get("channels") or {}).keys())
+        matched = None
+        for oid, owned_chs in known_owners.items():
+            if oid in snap_authors:
+                matched = oid
+                break
+        if matched is None:
+            for oid, owned_chs in known_owners.items():
+                if snap_channels & owned_chs:
+                    matched = oid
+                    break
+        if matched is None:
+            matched = _infer_owner_key(snap)
+        if matched:
+            known_owners.setdefault(matched, set()).update(snap_channels)
+            assigned.append((matched, snap))
+
+    user_buckets = {}
+    for oid, snap in assigned:
+        bucket = user_buckets.get(oid)
+        if bucket is None:
+            bucket = {
+                "messages": {},
+                "channel_names": {},
+                "snapshot_count": 0,
+                "owner_profile": None,
+            }
+            user_buckets[oid] = bucket
+        bucket["snapshot_count"] += 1
+        if isinstance(snap.get("owner"), dict):
+            bucket["owner_profile"] = dict(snap["owner"])
+        for cid, cname in (snap.get("channel_names") or {}).items():
+            if cname:
+                bucket["channel_names"][cid] = cname
+        for m in (snap.get("messages") or []):
+            # Copy dict so we never mutate cached snapshot entries
+            bucket["messages"][m["id"]] = dict(m)
+
+    users = []
+    by_user = {}
+    for oid, bucket in user_buckets.items():
+        mslist = sorted(bucket["messages"].values(), key=lambda x: (x.get("timestamp") or "", x.get("id") or ""))
+        if not mslist:
+            continue
+        channels = {}
+        channel_names = bucket["channel_names"]
+        profile = bucket["owner_profile"] or {
+            "id": oid,
+            "author": oid,
+            "username": "",
+            "avatar_url": None,
+        }
+        last_ts = ""
+        for m in mslist:
+            cid = m["channel_id"]
+            channels[cid] = channels.get(cid, 0) + 1
+            if cid in channel_names:
+                m["channel_name"] = channel_names[cid]
+            ts = m.get("timestamp") or ""
+            if ts > last_ts:
+                last_ts = ts
+            if _author_key(m) == oid:
+                profile = {
+                    "id": oid,
+                    "author": m.get("author") or profile["author"],
+                    "username": m.get("username") or profile["username"],
+                    "avatar_url": m.get("avatar_url") if m.get("avatar_url") is not None else profile["avatar_url"],
+                }
+        merged_data = {
+            "kind": "discordzip",
+            "user_id": oid,
+            "messages": mslist,
+            "channels": channels,
+            "channel_names": {cid: channel_names[cid] for cid in channels if cid in channel_names},
+            "message_count": len(mslist),
+            "snapshot_count": bucket["snapshot_count"],
+        }
+        by_user[oid] = merged_data
+        users.append({
+            "id": oid,
+            "author": profile["author"],
+            "username": profile["username"],
+            "avatar_url": profile["avatar_url"],
+            "channel_count": len(channels),
+            "message_count": len(mslist),
+            "snapshot_count": bucket["snapshot_count"],
+            "last_ts": last_ts,
+        })
+
+    users.sort(key=lambda u: (u["last_ts"], u["id"]), reverse=True)
+    result = {"users": users, "by_user": by_user}
+    with _merged_lock:
+        _merged_cache["sig"] = sig
+        _merged_cache["data"] = result
+    return result
 
 
 def parse_generic(path):
@@ -377,6 +570,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/files":
             files, total = list_files()
             self._json(200, {"files": files, "total_size": total})
+            return
+        if path == "/api/chats/users":
+            try:
+                merged = get_merged_chats()
+                self._json(200, {"users": merged["users"]})
+            except Exception as e:
+                self._json(500, {"error": str(e)})
+            return
+        if path.startswith("/api/chats/user/"):
+            uid = unquote(path[len("/api/chats/user/"):])
+            try:
+                merged = get_merged_chats()
+                data = merged["by_user"].get(uid)
+                if data is None:
+                    return self._json(404, {"error": "not found"})
+                self._json(200, data)
+            except Exception as e:
+                self._json(500, {"error": str(e)})
             return
         if path.startswith("/api/keystrokes/"):
             name = safe_name(path[len("/api/keystrokes/"):])

@@ -32,11 +32,13 @@ export type MobilePane = 'files' | 'detail' | 'thread';
 type DiscordViewProps = {
   data: DcData;
   mobilePane: MobilePane;
-  onBackToFiles: () => void;
+  onBackToFiles?: () => void;
   onOpenThread: () => void;
   onBackToList: () => void;
-  fileName: string;
-  downloadHref: string;
+  fileName?: string;
+  downloadHref?: string;
+  hideNames?: boolean;
+  onToggleHideNames?: () => void;
 };
 
 function dmInitials(name: string): string {
@@ -52,7 +54,16 @@ export function DiscordView(props: DiscordViewProps) {
   const [tailMode, setTailMode] = createSignal(true);
   const [tailLimit, setTailLimit] = createSignal(PAGE_SIZE);
   const [fullLimit, setFullLimit] = createSignal(PAGE_SIZE);
-  const [hideNames, setHideNames] = createSignal(false);
+  const [internalHideNames, setInternalHideNames] = createSignal(false);
+  const hideNames = () =>
+    props.hideNames !== undefined ? props.hideNames : internalHideNames();
+  const toggleHideNames = () => {
+    if (props.onToggleHideNames) {
+      props.onToggleHideNames();
+    } else {
+      setInternalHideNames((v) => !v);
+    }
+  };
 
   let scrollEl: HTMLDivElement | undefined;
 
@@ -181,18 +192,23 @@ export function DiscordView(props: DiscordViewProps) {
         <div class="sticky top-0 z-10 shrink-0 space-y-2.5 border-b border-border bg-background/95 p-3 backdrop-blur">
           <div class="flex items-center justify-between gap-2 md:hidden">
             <div class="flex min-w-0 items-center gap-1.5">
-              <Button
-                variant="ghost"
-                size="icon"
-                class="min-h-10 min-w-10 shrink-0"
-                aria-label="Back to archives"
-                onClick={() => props.onBackToFiles()}
-              >
-                <ChevronLeftIcon class="size-5" />
-              </Button>
+              <Show when={props.onBackToFiles}>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  class="min-h-10 min-w-10 shrink-0"
+                  aria-label="Back to archives"
+                  onClick={() => props.onBackToFiles?.()}
+                >
+                  <ChevronLeftIcon class="size-5" />
+                </Button>
+              </Show>
               <div class="min-w-0">
-                <div class="truncate text-sm font-semibold" title={props.fileName}>
-                  {props.fileName}
+                <div
+                  class="truncate text-sm font-semibold"
+                  title={props.fileName ?? 'Conversations'}
+                >
+                  {props.fileName ?? 'Conversations'}
                 </div>
                 <div class="text-xs text-muted-foreground">
                   {props.data.message_count.toLocaleString()} messages, {index().conversations.length} chats
@@ -207,20 +223,22 @@ export function DiscordView(props: DiscordViewProps) {
                 aria-label={hideNames() ? 'Show names' : 'Hide names'}
                 aria-pressed={hideNames() ? 'true' : 'false'}
                 title={hideNames() ? 'Show names and usernames' : 'Hide names and usernames'}
-                onClick={() => setHideNames((v) => !v)}
+                onClick={toggleHideNames}
               >
                 <Show when={hideNames()} fallback={<EyeIcon class="size-4" />}>
                   <EyeOffIcon class="size-4" />
                 </Show>
               </Button>
-              <a
-                href={props.downloadHref}
-                aria-label="Download archive"
-                title="Download archive"
-                class="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <DownloadIcon class="size-4" />
-              </a>
+              <Show when={props.downloadHref}>
+                <a
+                  href={props.downloadHref}
+                  aria-label="Download archive"
+                  title="Download archive"
+                  class="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <DownloadIcon class="size-4" />
+                </a>
+              </Show>
             </div>
           </div>
 
@@ -235,7 +253,7 @@ export function DiscordView(props: DiscordViewProps) {
               aria-label={hideNames() ? 'Show names' : 'Hide names'}
               aria-pressed={hideNames() ? 'true' : 'false'}
               title={hideNames() ? 'Show names and usernames' : 'Hide names and usernames'}
-              onClick={() => setHideNames((v) => !v)}
+              onClick={toggleHideNames}
             >
               <Show when={hideNames()} fallback={<EyeIcon class="size-3" />}>
                 <EyeOffIcon class="size-3" />
@@ -468,7 +486,7 @@ export function DiscordView(props: DiscordViewProps) {
               aria-label={hideNames() ? 'Show names' : 'Hide names'}
               aria-pressed={hideNames() ? 'true' : 'false'}
               title={hideNames() ? 'Show real names and usernames' : 'Hide names and usernames'}
-              onClick={() => setHideNames((v) => !v)}
+              onClick={toggleHideNames}
             >
               <Show when={hideNames()} fallback={<EyeIcon class="size-3.5" />}>
                 <EyeOffIcon class="size-3.5" />
