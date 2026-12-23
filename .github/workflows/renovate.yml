@@ -2,7 +2,7 @@ name: Renovate App Updates
 
 on:
   schedule:
-    - cron: "0 18 * * *" # 05:00 AEDT daily
+    - cron: "23 16 * * *" # 03:23 AEDT daily (off :00 to avoid GH Actions queue delay; finishes before 20:00 UTC watchdog)
   workflow_dispatch:
 
 permissions:

@@ -125,6 +125,10 @@ spec:
     spec:
       backoffLimit: 1
       activeDeadlineSeconds: 300
+      # Keep finished Jobs 25h so failures stay inspectable and continuous across
+      # consecutive daily runs, while letting transient failures self-clear
+      # (KubeJobFailed, AppUpdaterWatchdogFailed, Argo CD Degraded) once recovered.
+      ttlSecondsAfterFinished: 90000
       template:
         spec:
           restartPolicy: Never
