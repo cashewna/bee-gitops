@@ -21,7 +21,7 @@ spec:
       containers:
         - name: c2
           # Static Rust binary built from src/umamusume-c2 on bee.
-          image: docker.io/cashewna/umamusume-c2:rust-bccb4930
+          image: docker.io/cashewna/umamusume-c2:rust-0d49233
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
