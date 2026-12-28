@@ -24,9 +24,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: epi-trainer
-          # Built on bee from /home/kk/Projects/epi-trainer at ff2a992 plus
-          # the Dockerfile in that repository.
-          image: docker.io/cashewna/epi-trainer:2026-11-12-readonly
+          # Built on bee from /home/kk/Projects/epi-trainer at eeeadd9.
+          image: docker.io/cashewna/epi-trainer:sha-eeeadd9
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
