@@ -1,0 +1,38 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: sydney-rent
+  namespace: sydney-rent
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`rent.internal.khong.dev`)
+      kind: Rule
+      middlewares:
+        - name: tailscale-only
+          namespace: kube-system
+      services:
+        - name: sydney-rent
+          port: 80
+  tls: {}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: sydney-rent-http
+  namespace: sydney-rent
+spec:
+  entryPoints:
+    - web
+  routes:
+    - match: Host(`rent.internal.khong.dev`)
+      kind: Rule
+      middlewares:
+        - name: tailscale-only
+          namespace: kube-system
+        - name: redirect-https
+          namespace: kube-system
+      services:
+        - name: sydney-rent
+          port: 80

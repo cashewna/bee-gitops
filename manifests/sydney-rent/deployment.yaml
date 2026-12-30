@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sydney-rent
+  namespace: sydney-rent
+  labels:
+    app.kubernetes.io/name: sydney-rent
+    app.kubernetes.io/part-of: sydney-rent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sydney-rent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sydney-rent
+        app.kubernetes.io/part-of: sydney-rent
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sydney-rent
+          image: docker.io/cashewna/sydney-rent:sha-11348d0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: sydney-rent-db-app
+                  key: uri
+            - name: INGEST_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: sydney-rent-ingest
+                  key: INGEST_TOKEN
+            - name: BIND_ADDR
+              value: 0.0.0.0:3000
+            - name: STATIC_DIR
+              value: /srv/web
+            - name: RUN_MIGRATIONS
+              value: "true"
+            - name: RUST_LOG
+              value: info
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi

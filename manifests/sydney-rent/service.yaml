@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: sydney-rent
+  namespace: sydney-rent
+  labels:
+    app.kubernetes.io/name: sydney-rent
+    app.kubernetes.io/part-of: sydney-rent
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: sydney-rent
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
