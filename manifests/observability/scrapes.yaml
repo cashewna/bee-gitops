@@ -33,3 +33,20 @@ spec:
     - port: http-metrics
       interval: 30s
       honorLabels: true
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: openbao-audit-logrotate
+  namespace: openbao
+  labels:
+    app.kubernetes.io/part-of: bee-observability
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: openbao
+      component: server
+  podMetricsEndpoints:
+    - port: audit-metrics
+      path: /metrics.prom
+      interval: 60s

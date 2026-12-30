@@ -24,6 +24,9 @@ spec:
         csi:
           enabled: false
         server:
+          annotations:
+            kubectl.kubernetes.io/default-container: openbao
+          shareProcessNamespace: true
           image:
             # Keep the CLI used by the unseal CronJob in step with the server.
             tag: "2.7.2"
@@ -60,6 +63,270 @@ spec:
               memory: 512Mi
           service:
             type: ClusterIP
+          extraContainers:
+            - name: audit-logrotate
+              image: docker.io/library/busybox:1.37.0
+              imagePullPolicy: IfNotPresent
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+              ports:
+                - name: audit-metrics
+                  containerPort: 9108
+                  protocol: TCP
+              env:
+                - name: AUDIT_DIR
+                  value: /openbao/audit
+                - name: AUDIT_FILE
+                  value: /openbao/audit/audit.log
+                - name: STATE_FILE
+                  value: /openbao/audit/.last_rotate_ts
+                - name: MAX_BYTES
+                  value: "52428800"
+                - name: ROTATE_INTERVAL_SECONDS
+                  value: "86400"
+                - name: CHECK_INTERVAL_SECONDS
+                  value: "3600"
+                - name: KEEP_FILES
+                  value: "14"
+                - name: TARGET_PROC
+                  value: bao
+                - name: METRICS_PORT
+                  value: "9108"
+                - name: METRICS_DIR
+                  value: /tmp/www
+              volumeMounts:
+                - name: audit
+                  mountPath: /openbao/audit
+              resources:
+                requests:
+                  cpu: 5m
+                  memory: 16Mi
+                limits:
+                  memory: 64Mi
+              readinessProbe:
+                httpGet:
+                  path: /metrics.prom
+                  port: audit-metrics
+                initialDelaySeconds: 5
+                periodSeconds: 30
+              livenessProbe:
+                httpGet:
+                  path: /metrics.prom
+                  port: audit-metrics
+                initialDelaySeconds: 5
+                periodSeconds: 30
+              command:
+                - /bin/sh
+                - -eu
+                - -c
+              args:
+                - |
+                  AUDIT_DIR="${AUDIT_DIR:-/openbao/audit}"
+                  AUDIT_FILE="${AUDIT_FILE:-$AUDIT_DIR/audit.log}"
+                  STATE_FILE="${STATE_FILE:-$AUDIT_DIR/.last_rotate_ts}"
+                  MAX_BYTES="${MAX_BYTES:-52428800}"
+                  ROTATE_INTERVAL_SECONDS="${ROTATE_INTERVAL_SECONDS:-86400}"
+                  CHECK_INTERVAL_SECONDS="${CHECK_INTERVAL_SECONDS:-3600}"
+                  KEEP_FILES="${KEEP_FILES:-14}"
+                  TARGET_PROC="${TARGET_PROC:-bao}"
+                  METRICS_PORT="${METRICS_PORT:-9108}"
+                  METRICS_DIR="${METRICS_DIR:-/tmp/www}"
+                  RUN_ONCE="${RUN_ONCE:-0}"
+                  RUN_CYCLES="${RUN_CYCLES:-0}"
+
+                  mkdir -p "$METRICS_DIR"
+                  printf '.prom:text/plain; version=0.0.4; charset=utf-8\n' > /tmp/httpd.conf
+
+                  last_exit_code=0
+                  last_success_ts=0
+                  last_rotate_ts=0
+                  needs_decommission=0
+                  missing_streak=0
+
+                  now_init="$(date +%s)"
+                  if [ -f "$STATE_FILE" ]; then
+                    saved_ts="$(tr -d '[:space:]' < "$STATE_FILE" 2>/dev/null || true)"
+                    case "$saved_ts" in
+                      ''|*[!0-9]*) ;;
+                      *) last_rotate_ts="$saved_ts" ;;
+                    esac
+                  fi
+                  if [ "$last_rotate_ts" -eq 0 ]; then
+                    newest_gz="$(ls -1t "$AUDIT_DIR"/audit-*.log.gz 2>/dev/null | head -n 1 || true)"
+                    if [ -n "$newest_gz" ] && [ -f "$newest_gz" ]; then
+                      last_rotate_ts="$(stat -c %Y "$newest_gz" 2>/dev/null || echo 0)"
+                    elif [ -f "$AUDIT_FILE" ]; then
+                      init_size="$(wc -c < "$AUDIT_FILE" | tr -d ' ')"
+                      if [ "$init_size" -lt "$MAX_BYTES" ]; then
+                        last_rotate_ts="$now_init"
+                      fi
+                    fi
+                  fi
+
+                  write_metrics() {
+                    active_bytes=0
+                    if [ -f "$AUDIT_FILE" ]; then
+                      active_bytes="$(wc -c < "$AUDIT_FILE" | tr -d ' ')"
+                    fi
+                    dir_bytes=0
+                    for f in "$AUDIT_DIR"/*; do
+                      [ -f "$f" ] || continue
+                      fb="$(wc -c < "$f" | tr -d ' ')"
+                      dir_bytes=$((dir_bytes + fb))
+                    done
+                    rotated_files=0
+                    for f in "$AUDIT_DIR"/audit-*.log.gz; do
+                      [ -f "$f" ] || continue
+                      rotated_files=$((rotated_files + 1))
+                    done
+                    tmp="$METRICS_DIR/metrics.prom.tmp"
+                    cat <<METRICS > "$tmp"
+                  # HELP openbao_audit_rotate_last_exit_code Exit code of the last audit log rotation check (0 ok, 1 error).
+                  # TYPE openbao_audit_rotate_last_exit_code gauge
+                  openbao_audit_rotate_last_exit_code $last_exit_code
+                  # HELP openbao_audit_rotate_last_success_timestamp_seconds Unix timestamp of last successful check.
+                  # TYPE openbao_audit_rotate_last_success_timestamp_seconds gauge
+                  openbao_audit_rotate_last_success_timestamp_seconds $last_success_ts
+                  # HELP openbao_audit_rotate_last_rotation_timestamp_seconds Unix timestamp of last rotation.
+                  # TYPE openbao_audit_rotate_last_rotation_timestamp_seconds gauge
+                  openbao_audit_rotate_last_rotation_timestamp_seconds $last_rotate_ts
+                  # HELP openbao_audit_log_bytes Size of the active audit.log in bytes.
+                  # TYPE openbao_audit_log_bytes gauge
+                  openbao_audit_log_bytes $active_bytes
+                  # HELP openbao_audit_dir_bytes Total bytes of files in the audit directory.
+                  # TYPE openbao_audit_dir_bytes gauge
+                  openbao_audit_dir_bytes $dir_bytes
+                  # HELP openbao_audit_rotated_files Number of compressed rotated audit log archives.
+                  # TYPE openbao_audit_rotated_files gauge
+                  openbao_audit_rotated_files $rotated_files
+                  # HELP openbao_audit_rotate_needs_decommission 1 if audit.log has been missing for >=2 consecutive checks.
+                  # TYPE openbao_audit_rotate_needs_decommission gauge
+                  openbao_audit_rotate_needs_decommission $needs_decommission
+                  METRICS
+                    mv "$tmp" "$METRICS_DIR/metrics.prom"
+                  }
+
+                  find_target_pid() {
+                    if [ -n "${TARGET_PID:-}" ]; then
+                      printf '%s\n' "$TARGET_PID"
+                      return 0
+                    fi
+                    pidof "$TARGET_PROC" 2>/dev/null | awk '{print $1}' || true
+                  }
+
+                  run_check() {
+                    now="$(date +%s)"
+                    if [ ! -f "$AUDIT_FILE" ]; then
+                      missing_streak=$((missing_streak + 1))
+                      if [ "$missing_streak" -ge 2 ]; then
+                        needs_decommission=1
+                      else
+                        needs_decommission=0
+                      fi
+                      last_exit_code=0
+                      last_success_ts="$now"
+                      write_metrics
+                      return 0
+                    fi
+
+                    missing_streak=0
+                    needs_decommission=0
+                    size="$(wc -c < "$AUDIT_FILE" | tr -d ' ')"
+                    should_rotate=0
+                    if [ "$size" -ge "$MAX_BYTES" ]; then
+                      should_rotate=1
+                    elif [ "$size" -gt 0 ] && [ "$((now - last_rotate_ts))" -ge "$ROTATE_INTERVAL_SECONDS" ]; then
+                      should_rotate=1
+                    fi
+
+                    if [ "$should_rotate" -eq 1 ]; then
+                      pid="$(find_target_pid)"
+                      if [ -z "$pid" ]; then
+                        echo "audit-logrotate: target process '$TARGET_PROC' not found; refusing to rotate" >&2
+                        last_exit_code=1
+                        write_metrics
+                        return 0
+                      fi
+                      ts="$(date -u +%Y%m%dT%H%M%SZ)"
+                      rotated="$AUDIT_DIR/audit-${ts}.log"
+                      if [ -e "$rotated" ] || [ -e "${rotated}.gz" ]; then
+                        rotated="$AUDIT_DIR/audit-${ts}_$$.log"
+                      fi
+                      if ! mv "$AUDIT_FILE" "$rotated"; then
+                        echo "audit-logrotate: failed to move $AUDIT_FILE to $rotated" >&2
+                        last_exit_code=1
+                        write_metrics
+                        return 0
+                      fi
+                      if ! kill -HUP "$pid"; then
+                        echo "audit-logrotate: failed to send SIGHUP to pid $pid" >&2
+                        last_exit_code=1
+                        write_metrics
+                        return 0
+                      fi
+                      if ! gzip -f "$rotated"; then
+                        echo "audit-logrotate: failed to compress $rotated" >&2
+                        last_exit_code=1
+                        write_metrics
+                        return 0
+                      fi
+                      ls -1t "$AUDIT_DIR"/audit-*.log.gz 2>/dev/null \
+                        | awk -v k="$KEEP_FILES" 'NR > k' \
+                        | while IFS= read -r old; do
+                            [ -n "$old" ] && rm -f -- "$old"
+                          done || true
+                      last_rotate_ts="$now"
+                      printf '%s\n' "$now" > "$STATE_FILE"
+                      echo "audit-logrotate: rotated ${size} bytes -> ${rotated}.gz (SIGHUP pid=${pid})"
+                    fi
+
+                    last_exit_code=0
+                    last_success_ts="$now"
+                    write_metrics
+                  }
+
+                  write_metrics
+
+                  if [ "$RUN_ONCE" -eq 1 ]; then
+                    run_check
+                    exit "$last_exit_code"
+                  fi
+
+                  if [ "$RUN_CYCLES" -gt 0 ]; then
+                    cycle=0
+                    while [ "$cycle" -lt "$RUN_CYCLES" ]; do
+                      run_check
+                      cycle=$((cycle + 1))
+                      if [ "$cycle" -lt "$RUN_CYCLES" ]; then
+                        sleep "$CHECK_INTERVAL_SECONDS"
+                      fi
+                    done
+                    exit "$last_exit_code"
+                  fi
+
+                  httpd -f -p "$METRICS_PORT" -h "$METRICS_DIR" -c /tmp/httpd.conf &
+                  httpd_pid=$!
+
+                  waited=0
+                  while [ "$waited" -lt 30 ]; do
+                    if [ -n "$(find_target_pid)" ]; then
+                      break
+                    fi
+                    sleep 1
+                    waited=$((waited + 1))
+                  done
+
+                  while true; do
+                    if ! kill -0 "$httpd_pid" 2>/dev/null; then
+                      echo "audit-logrotate: metrics httpd exited unexpectedly" >&2
+                      exit 1
+                    fi
+                    run_check
+                    sleep "$CHECK_INTERVAL_SECONDS"
+                  done
         ui:
           enabled: false
   destination:

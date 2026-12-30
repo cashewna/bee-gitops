@@ -220,3 +220,43 @@ spec:
           annotations:
             summary: "Vaultwarden backup has never succeeded"
             description: "The vaultwarden-backup CronJob has been present for over 2h without a successful run."
+        - alert: OpenBaoAuditRotateFailed
+          expr: openbao_audit_rotate_last_exit_code != 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "OpenBao audit log rotation failed"
+            description: "Check logs with: kubectl -n openbao logs openbao-0 -c audit-logrotate"
+        - alert: OpenBaoAuditRotateStale
+          expr: (time() - openbao_audit_rotate_last_success_timestamp_seconds) > 3 * 3600
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "OpenBao audit logrotate has not completed a check in over 3h"
+            description: "The audit-logrotate sidecar normally runs hourly."
+        - alert: OpenBaoAuditRotateOverdue
+          expr: ((time() - openbao_audit_rotate_last_rotation_timestamp_seconds) > 30 * 3600) and (openbao_audit_log_bytes > 0)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "OpenBao audit.log has not rotated in over 30h"
+            description: "Check logs with: kubectl -n openbao logs openbao-0 -c audit-logrotate"
+        - alert: OpenBaoAuditLogTooLarge
+          expr: (openbao_audit_log_bytes > 100 * 1024 * 1024) or (openbao_audit_dir_bytes > 512 * 1024 * 1024)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "OpenBao audit log storage is exceeding threshold"
+            description: "Active audit.log is above 100 MiB or /openbao/audit is above 512 MiB."
+        - alert: OpenBaoAuditRotateNeedsDecommission
+          expr: openbao_audit_rotate_needs_decommission == 1
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "OpenBao audit.log missing; decommission audit-logrotate sidecar"
+            description: "The audit-logrotate sidecar saw no /openbao/audit/audit.log for at least 2 consecutive checks."
