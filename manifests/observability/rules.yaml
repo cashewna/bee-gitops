@@ -85,6 +85,14 @@ spec:
           annotations:
             summary: "Node {{ $labels.instance }} root filesystem is above 80% used"
             description: "Local-path PVs, images and VMSingle data all live on this filesystem."
+        - alert: NodeDiskCritical
+          expr: 100 * (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs",mountpoint="/"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs",mountpoint="/"}) > 90
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Node {{ $labels.instance }} root filesystem is above 90% used"
+            description: "Root filesystem has under 10% free; kubelet DiskPressure eviction and write failures are imminent."
     - name: bee-apps
       interval: 30s
       rules:

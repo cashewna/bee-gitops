@@ -55,6 +55,18 @@ spec:
               rules:
                 KubePodCrashLooping:
                   enabled: false
+            # Every PVC uses k3s local-path on the single root filesystem
+            # without per-PVC quotas, so kubelet reports the host disk's free
+            # space for every PVC and fans out one alert per namespace whenever
+            # / fills. Root disk space and inodes are monitored at the node
+            # level (NodeDiskHigh / NodeDiskCritical and node-exporter rules);
+            # KubePersistentVolumeErrors stays enabled for provisioning issues.
+            kubernetes-storage:
+              rules:
+                KubePersistentVolumeFillingUp:
+                  enabled: false
+                KubePersistentVolumeInodesFillingUp:
+                  enabled: false
             # Covered by ScrapeTargetDown in bee-alerts (up == 0); keeping both
             # fires duplicate pages whenever a VictoriaMetrics pod rolls over.
             vm-health:
